@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/B42Labs/dizzy/internal/config"
 	"github.com/B42Labs/dizzy/internal/horizon/plan"
 )
 
@@ -38,14 +39,15 @@ type Session struct {
 }
 
 // NewSession returns a logged-out session with an empty cookie jar and its
-// own transport, which carries the client's TLS settings. It follows no
-// redirect, so every check sees the status Horizon sent.
+// own transport, which config.NewTransport builds with a clone of the
+// client's TLS settings. Its HTTP/2 health check closes a connection whose
+// peer vanished without a reset, so the next request opens a new one. It
+// follows no redirect, so every check sees the status Horizon sent.
 func (c *Client) NewSession() *Session {
 	// cookiejar.New only fails for an Options value it cannot use; nil is
 	// always valid.
 	jar, _ := cookiejar.New(nil)
-	tr := http.DefaultTransport.(*http.Transport).Clone()
-	tr.TLSClientConfig = c.tlsConfig.Clone()
+	tr := config.NewTransport(c.tlsConfig.Clone())
 	return &Session{
 		c:         c,
 		transport: tr,

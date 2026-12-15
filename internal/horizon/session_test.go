@@ -2,6 +2,7 @@ package horizon
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"net/http"
@@ -12,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/B42Labs/dizzy/internal/config"
 	"github.com/B42Labs/dizzy/internal/horizon/plan"
 	"github.com/B42Labs/dizzy/internal/metrics"
 )
@@ -196,6 +198,50 @@ func errorCount(m *metrics.Collector, ek string) int {
 		}
 	}
 	return 0
+}
+
+// TestNewSessionTransport asserts a session's transport carries the HTTP/2
+// health check of config.NewTransport and a clone of the client's TLS
+// configuration, nil for nil, and is the transport of the session's HTTP
+// client.
+func TestNewSessionTransport(t *testing.T) {
+	base, err := url.Parse("https://horizon.example")
+	if err != nil {
+		t.Fatalf("parsing base URL: %v", err)
+	}
+	want := config.NewTransport(nil).HTTP2
+	checkHealth := func(t *testing.T, s *Session) {
+		t.Helper()
+		h := s.transport.HTTP2
+		if h == nil || h.SendPingTimeout != want.SendPingTimeout || h.PingTimeout != want.PingTimeout {
+			t.Errorf("transport HTTP2 = %+v, want SendPingTimeout %v and PingTimeout %v", h, want.SendPingTimeout, want.PingTimeout)
+		}
+		if s.http.Transport != s.transport {
+			t.Errorf("HTTP client transport = %p, want the session's transport %p", s.http.Transport, s.transport)
+		}
+	}
+
+	t.Run("a TLS configuration is cloned", func(t *testing.T) {
+		cfg := &tls.Config{ServerName: "horizon.example", MinVersion: tls.VersionTLS12}
+		s := New(base, cfg, "run1", metrics.NewCollector()).NewSession()
+		defer s.Close()
+
+		checkHealth(t, s)
+		got := s.transport.TLSClientConfig
+		if got == nil || got == cfg || got.ServerName != cfg.ServerName || got.MinVersion != cfg.MinVersion {
+			t.Errorf("TLSClientConfig = %p %+v, want a clone of %p with its ServerName and MinVersion", got, got, cfg)
+		}
+	})
+
+	t.Run("a nil TLS configuration stays nil", func(t *testing.T) {
+		s := New(base, nil, "run1", metrics.NewCollector()).NewSession()
+		defer s.Close()
+
+		checkHealth(t, s)
+		if s.transport.TLSClientConfig != nil {
+			t.Errorf("TLSClientConfig = %+v, want nil", s.transport.TLSClientConfig)
+		}
+	})
 }
 
 // TestJourneyRecordsOneSampleEach asserts a login, two pages, a switch and a
