@@ -960,24 +960,24 @@ func checkPressureMix(weights map[string]int) error {
 }
 
 // sizeConnectionPool lets gc keep up to conns idle connections to its
-// endpoint. The identity client gophercloud builds uses http.DefaultTransport
-// or a clone of it, which keeps net/http's default of two idle connections per
-// host, so closed-loop workers against one Keystone endpoint would otherwise
-// churn connections: a request that finds no idle connection opens a new TCP
-// and TLS connection, and the latency samples include handshakes rather than
-// measuring Keystone alone. The pool-token calls share this transport, since
-// they copy gc's HTTP client, and so do the probes at the other services:
-// each service host gets the per-host cap below, and all hosts, Keystone's
-// included, share the total one.
+// endpoint. The identity client's transport is the one config.NewTransport
+// builds, a clone of http.DefaultTransport that keeps net/http's default of
+// two idle connections per host, so closed-loop workers against one Keystone
+// endpoint would otherwise churn connections: a request that finds no idle
+// connection opens a new TCP and TLS connection, and the latency samples
+// include handshakes rather than measuring Keystone alone. The pool-token
+// calls share this transport, since they copy gc's HTTP client, and so do the
+// probes at the other services: each service host gets the per-host cap
+// below, and all hosts, Keystone's included, share the total one.
 //
 // A nil transport, which stands for http.DefaultTransport, and an
 // *http.Transport are both replaced by a clone, so neither the process-wide
 // default nor a transport another client may share changes; the clone keeps
-// the TLS settings and the HTTP/2 negotiation of its origin. The clone keeps
-// conns idle connections per host and at least conns idle connections in
-// all: a larger MaxIdleConns stays, as does 0, which means no limit. Any
-// other RoundTripper is left alone with a warning, since its pool is out of
-// reach.
+// the TLS settings, the HTTP/2 negotiation and the HTTP/2 health check of its
+// origin. The clone keeps conns idle connections per host and at least conns
+// idle connections in all: a larger MaxIdleConns stays, as does 0, which means
+// no limit. Any other RoundTripper is left alone with a warning, since its
+// pool is out of reach.
 func sizeConnectionPool(gc *gophercloud.ServiceClient, conns int) {
 	rt := gc.HTTPClient.Transport
 	if rt == nil {

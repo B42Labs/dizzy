@@ -449,6 +449,69 @@ func TestConstructorsEnableReauth(t *testing.T) {
 	}
 }
 
+// TestConstructorsUseHealthCheckedTransport asserts every constructor builds
+// its client on a transport with the HTTP/2 health check of NewTransport,
+// and that the entry's TLS settings still reach that transport.
+func TestConstructorsUseHealthCheckedTransport(t *testing.T) {
+	computeClient := func(ctx context.Context, cloudName string) (*gophercloud.ServiceClient, error) {
+		cs, err := NewComputeStack(ctx, cloudName)
+		if err != nil {
+			return nil, err
+		}
+		return cs.Compute, nil
+	}
+	loadBalancerClient := func(ctx context.Context, cloudName string) (*gophercloud.ServiceClient, error) {
+		ls, err := NewLoadBalancerStack(ctx, cloudName)
+		if err != nil {
+			return nil, err
+		}
+		return ls.LoadBalancer, nil
+	}
+	passwordIdentityClient := func(ctx context.Context, cloudName string) (*gophercloud.ServiceClient, error) {
+		id, err := NewPasswordIdentity(ctx, cloudName)
+		if err != nil {
+			return nil, err
+		}
+		return id.Identity, nil
+	}
+	tests := []struct {
+		name  string
+		build func(context.Context, string) (*gophercloud.ServiceClient, error)
+	}{
+		{"NewNetworkClient", NewNetworkClient},
+		{"NewBlockStorageClient", NewBlockStorageClient},
+		{"NewIdentityClient", NewIdentityClient},
+		{"NewImageClient", NewImageClient},
+		{"NewKeyManagerClient", NewKeyManagerClient},
+		{"NewComputeStack", computeClient},
+		{"NewLoadBalancerStack", loadBalancerClient},
+		{"NewPasswordIdentity", passwordIdentityClient},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			fc := newFakeCloud(t)
+			writeCloudsWith(t, "verify: false\n", credentialAuth(fc.authURL()))
+
+			client, err := tc.build(t.Context(), "fake")
+			if err != nil {
+				t.Fatalf("%s: %v", tc.name, err)
+			}
+			tr, ok := client.HTTPClient.Transport.(*http.Transport)
+			if !ok {
+				t.Fatalf("%s: transport = %T, want *http.Transport", tc.name, client.HTTPClient.Transport)
+			}
+			if tr.HTTP2 == nil || tr.HTTP2.SendPingTimeout != http2SendPingTimeout || tr.HTTP2.PingTimeout != http2PingTimeout {
+				t.Errorf("%s: HTTP2 = %+v, want SendPingTimeout %v and PingTimeout %v",
+					tc.name, tr.HTTP2, http2SendPingTimeout, http2PingTimeout)
+			}
+			if tr.TLSClientConfig == nil || !tr.TLSClientConfig.InsecureSkipVerify {
+				t.Errorf("%s: TLSClientConfig = %+v, want verification off as the entry says", tc.name, tr.TLSClientConfig)
+			}
+		})
+	}
+}
+
 // TestNewKeyManagerClientResolvesV1 asserts the key-manager client accepts the
 // unversioned catalog URL Barbican publishes and addresses its resources below
 // v1/ of it.
