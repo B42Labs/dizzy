@@ -16,6 +16,11 @@
 // without authenticating. NewPasswordIdentity authenticates an entry and
 // returns what the horizon namespace logs in to the dashboard with: the
 // token's user and domain, the entry's password and its TLS settings.
+//
+// Every provider client sends its requests through a transport of its own
+// that NewTransport builds, whose HTTP/2 health check closes a connection
+// whose peer vanished without a reset at most 30 s after the peer's last
+// frame.
 package config
 
 import (
@@ -23,6 +28,7 @@ import (
 	"crypto/tls"
 	"errors"
 	"fmt"
+	"net/http"
 	"runtime"
 
 	"github.com/gophercloud/gophercloud/v2"
@@ -52,7 +58,7 @@ func newProvider(ctx context.Context, cloudName string) (*gophercloud.ProviderCl
 	// such an entry keeps its single token.
 	authOptions.AllowReauth = authOptions.TokenID == ""
 
-	provider, err := gcconfig.NewProviderClient(ctx, authOptions, gcconfig.WithTLSConfig(tlsConfig))
+	provider, err := gcconfig.NewProviderClient(ctx, authOptions, gcconfig.WithHTTPClient(http.Client{Transport: NewTransport(tlsConfig)}))
 	if err != nil {
 		return nil, gophercloud.EndpointOpts{}, fmt.Errorf("creating provider client: %w", err)
 	}
@@ -138,7 +144,7 @@ func NewPasswordIdentity(ctx context.Context, cloudName string) (*PasswordIdenti
 	}
 	authOptions.AllowReauth = authOptions.TokenID == ""
 
-	provider, err := gcconfig.NewProviderClient(ctx, authOptions, gcconfig.WithTLSConfig(tlsConfig))
+	provider, err := gcconfig.NewProviderClient(ctx, authOptions, gcconfig.WithHTTPClient(http.Client{Transport: NewTransport(tlsConfig)}))
 	if err != nil {
 		return nil, fmt.Errorf("creating provider client: %w", err)
 	}

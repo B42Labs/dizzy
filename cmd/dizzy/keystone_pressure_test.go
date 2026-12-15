@@ -2982,7 +2982,12 @@ func TestSizeConnectionPool(t *testing.T) {
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				tlsConfig := &tls.Config{ServerName: "keystone.example", RootCAs: x509.NewCertPool(), MinVersion: tls.VersionTLS12}
-				orig := &http.Transport{TLSClientConfig: tlsConfig, ForceAttemptHTTP2: true, MaxIdleConns: tc.idle}
+				orig := &http.Transport{
+					TLSClientConfig:   tlsConfig,
+					ForceAttemptHTTP2: true,
+					MaxIdleConns:      tc.idle,
+					HTTP2:             &http.HTTP2Config{SendPingTimeout: 15 * time.Second, PingTimeout: 15 * time.Second},
+				}
 				gc := identityClientWith(orig)
 
 				sizeConnectionPool(gc, conns)
@@ -3003,6 +3008,9 @@ func TestSizeConnectionPool(t *testing.T) {
 				}
 				if !got.ForceAttemptHTTP2 {
 					t.Error("the clone lost ForceAttemptHTTP2")
+				}
+				if got.HTTP2 == nil || got.HTTP2.SendPingTimeout != 15*time.Second || got.HTTP2.PingTimeout != 15*time.Second {
+					t.Errorf("HTTP2 = %+v, want the original's health check with SendPingTimeout and PingTimeout of 15s", got.HTTP2)
 				}
 				if orig.MaxIdleConnsPerHost != 0 || orig.MaxIdleConns != tc.idle || orig.TLSClientConfig != tlsConfig {
 					t.Errorf("original MaxIdleConnsPerHost/MaxIdleConns = %d/%d, want it unchanged at 0/%d", orig.MaxIdleConnsPerHost, orig.MaxIdleConns, tc.idle)
