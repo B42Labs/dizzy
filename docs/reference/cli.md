@@ -70,6 +70,18 @@ only when it returns. `0` disables the check, and `/healthz` then always
 answers 200. See
 [Prometheus scrape endpoint](metrics.md#prometheus-scrape-endpoint).
 
+**Dead connections.** Every HTTP/2 connection to an OpenStack API or to
+Horizon has a health check. When no frame arrives for 15 s, dizzy sends a
+PING, and when no answer arrives within another 15 s, it closes the
+connection. A request in flight on that connection fails with
+`http2: client connection lost` and the error kind `other`, and the next
+request opens a new connection. A server that vanishes without a reset, such
+as a deleted proxy pod, therefore costs at most 30 s of failed requests, not
+the 15 minutes or so the kernel takes to give up on the connection. A server
+that only answers slowly keeps its connection. Both intervals are fixed.
+HTTP/1.1 connections have no such check and need none: a request that times
+out there closes its connection.
+
 Progress output from `apply`, `chaos`, `pressure`, and `cleanup` goes to stderr
 at `info` level, so `--log-level warn` silences it while keeping warnings and
 errors. The metrics summary and the run-record path always go to stdout.
