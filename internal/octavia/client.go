@@ -44,6 +44,13 @@ const (
 	KindHealthMonitor resource.Kind = "healthmonitor"
 )
 
+// LabelTLSListener is the metrics "type" label of a TLS-terminating listener's
+// create, lookup, and time-to-ready, which keeps them apart from those of the
+// TCP listeners: Octavia reads the listener's certificate from Barbican while
+// it handles the create. It is a label only. The listener's Resource and its
+// dizzy:type tag keep KindListener.
+const LabelTLSListener resource.Kind = "tls_listener"
+
 // Provisioning status strings the waits and lookups branch on. A load balancer
 // accepts the next write at ACTIVE; ERROR is a terminal provisioning failure.
 // An object in PENDING_DELETE or DELETED is on its way out, so a lookup for a
@@ -65,7 +72,7 @@ const (
 )
 
 // providerOVN is the Octavia provider name of the OVN driver, the one provider
-// that does not support ROUND_ROBIN.
+// that does not support ROUND_ROBIN and terminates no TLS.
 const providerOVN = "ovn"
 
 // ErrQuota is the sentinel a create wrapper wraps when Octavia or Neutron
@@ -148,6 +155,14 @@ func PoolAlgorithm(provider string) string {
 		return string(pools.LBMethodSourceIpPort)
 	}
 	return string(pools.LBMethodRoundRobin)
+}
+
+// TerminatesTLS reports whether a load balancer of provider can have a
+// TLS-terminating listener: false for the OVN provider, which forwards on
+// layer 4 only, and true for amphora, the cloud's default provider (an empty
+// name), and any other provider.
+func TerminatesTLS(provider string) bool {
+	return provider != providerOVN
 }
 
 // timed runs fn, records a Sample for the attempt (including the error

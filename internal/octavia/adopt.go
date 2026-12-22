@@ -51,23 +51,25 @@ func (c *Client) takePending(kind resource.Kind, name string) bool {
 //     a match, after a lookup error, or when ctx is already done, the name goes
 //     pending for the next create.
 //
-// Every lookup is timed under <kind>/list and every post under <kind>/create. A
-// failed post returns the post's error, not the lookup's, wrapped by
+// Every lookup is timed under <label>/list and every post under <label>/create.
+// label is the metrics label of the object, kind itself except for a
+// TLS-terminating listener (see LabelTLSListener); everything else goes by kind.
+// A failed post returns the post's error, not the lookup's, wrapped by
 // wrapCreate.
-func createAdopting[T any](ctx context.Context, c *Client, kind resource.Kind, logical string,
+func createAdopting[T any](ctx context.Context, c *Client, kind, label resource.Kind, logical string,
 	lookup func(ctx context.Context, name string) (T, bool, error),
 	create func(ctx context.Context, name string) (T, error),
 	id func(T) string) (resource.Resource, T, error) {
 	name := resourceName(c.runID, logical)
 	var zero T
 
-	// find runs lookup timed under <kind>/list.
+	// find runs lookup timed under <label>/list.
 	find := func(ctx context.Context) (T, bool, error) {
 		var (
 			found T
 			ok    bool
 		)
-		err := c.timed(ctx, string(kind), "list", func(ctx context.Context) error {
+		err := c.timed(ctx, string(label), "list", func(ctx context.Context) error {
 			var lookupErr error
 			found, ok, lookupErr = lookup(ctx, name)
 			return lookupErr
@@ -95,7 +97,7 @@ func createAdopting[T any](ctx context.Context, c *Client, kind resource.Kind, l
 	}
 
 	var created T
-	err := c.timed(ctx, string(kind), "create", func(ctx context.Context) error {
+	err := c.timed(ctx, string(label), "create", func(ctx context.Context) error {
 		var createErr error
 		created, createErr = create(ctx, name)
 		return createErr

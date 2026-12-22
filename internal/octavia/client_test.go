@@ -478,6 +478,16 @@ func TestPoolAlgorithm(t *testing.T) {
 	}
 }
 
+// TestTerminatesTLS confirms the OVN provider alone has no TLS-terminating
+// listener.
+func TestTerminatesTLS(t *testing.T) {
+	for provider, want := range map[string]bool{"ovn": false, "amphora": true, "": true, "octavia": true} {
+		if got := TerminatesTLS(provider); got != want {
+			t.Errorf("TerminatesTLS(%q) = %v, want %v", provider, got, want)
+		}
+	}
+}
+
 // TestResourceNameAndTags confirms the deterministic cloud name and the tag
 // pair every created resource carries.
 func TestResourceNameAndTags(t *testing.T) {
@@ -499,6 +509,9 @@ func TestKindValues(t *testing.T) {
 	want := []resource.Kind{"network", "subnet", "loadbalancer", "listener", "pool", "member", "healthmonitor"}
 	if !slices.Equal(got, want) {
 		t.Errorf("kinds = %q, want %q", got, want)
+	}
+	if LabelTLSListener != "tls_listener" {
+		t.Errorf("LabelTLSListener = %q, want tls_listener", LabelTLSListener)
 	}
 }
 
