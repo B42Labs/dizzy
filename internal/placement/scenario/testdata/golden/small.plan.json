@@ -1,0 +1,419 @@
+{
+  "scenario": "small",
+  "seed": 42,
+  "resourceClasses": [
+    {
+      "name": "rc-0001"
+    },
+    {
+      "name": "rc-0002"
+    }
+  ],
+  "traits": [
+    {
+      "name": "tr-0001"
+    },
+    {
+      "name": "tr-0002"
+    },
+    {
+      "name": "tr-0003"
+    },
+    {
+      "name": "tr-0004"
+    }
+  ],
+  "providers": [
+    {
+      "name": "rp-0001",
+      "inventories": [
+        {
+          "resourceClass": "rc-0001",
+          "total": 59,
+          "updateTotalTo": 20
+        },
+        {
+          "resourceClass": "rc-0002",
+          "total": 17
+        }
+      ],
+      "traits": [
+        "tr-0002",
+        "tr-0003"
+      ]
+    },
+    {
+      "name": "rp-0002",
+      "parent": "rp-0001",
+      "inventories": [
+        {
+          "resourceClass": "rc-0002",
+          "total": 58
+        }
+      ],
+      "traits": [
+        "tr-0003"
+      ]
+    },
+    {
+      "name": "rp-0003",
+      "parent": "rp-0001",
+      "inventories": [
+        {
+          "resourceClass": "rc-0001",
+          "total": 21
+        },
+        {
+          "resourceClass": "rc-0002",
+          "total": 57,
+          "updateTotalTo": 11
+        }
+      ],
+      "traits": [
+        "tr-0001",
+        "tr-0004"
+      ]
+    },
+    {
+      "name": "rp-0004",
+      "parent": "rp-0001",
+      "inventories": [
+        {
+          "resourceClass": "rc-0002",
+          "total": 32
+        }
+      ],
+      "traits": [
+        "tr-0004"
+      ]
+    },
+    {
+      "name": "rp-0005",
+      "inventories": [
+        {
+          "resourceClass": "rc-0001",
+          "total": 41,
+          "updateTotalTo": 40
+        }
+      ]
+    },
+    {
+      "name": "rp-0006",
+      "inventories": [
+        {
+          "resourceClass": "rc-0002",
+          "total": 48,
+          "updateTotalTo": 19
+        }
+      ]
+    },
+    {
+      "name": "rp-0007",
+      "inventories": [
+        {
+          "resourceClass": "rc-0002",
+          "total": 62
+        }
+      ],
+      "traits": [
+        "tr-0002"
+      ]
+    },
+    {
+      "name": "rp-0008",
+      "parent": "rp-0007",
+      "inventories": [
+        {
+          "resourceClass": "rc-0002",
+          "total": 39
+        }
+      ],
+      "traits": [
+        "tr-0004"
+      ]
+    },
+    {
+      "name": "rp-0009",
+      "inventories": [
+        {
+          "resourceClass": "rc-0001",
+          "total": 53
+        },
+        {
+          "resourceClass": "rc-0002",
+          "total": 62,
+          "updateTotalTo": 14
+        }
+      ],
+      "traits": [
+        "tr-0002",
+        "tr-0003"
+      ]
+    },
+    {
+      "name": "rp-0010",
+      "inventories": [
+        {
+          "resourceClass": "rc-0001",
+          "total": 22
+        }
+      ],
+      "traits": [
+        "tr-0003"
+      ]
+    }
+  ],
+  "queries": [
+    {
+      "name": "query-0001",
+      "resources": [
+        {
+          "resourceClass": "rc-0001",
+          "amount": 4
+        }
+      ],
+      "required": [
+        "tr-0004"
+      ]
+    },
+    {
+      "name": "query-0002",
+      "resources": [
+        {
+          "resourceClass": "rc-0002",
+          "amount": 2
+        }
+      ],
+      "required": [
+        "tr-0004"
+      ]
+    },
+    {
+      "name": "query-0003",
+      "resources": [
+        {
+          "resourceClass": "rc-0001",
+          "amount": 4
+        },
+        {
+          "resourceClass": "rc-0002",
+          "amount": 4
+        }
+      ],
+      "required": [
+        "tr-0003"
+      ]
+    },
+    {
+      "name": "query-0004",
+      "resources": [
+        {
+          "resourceClass": "rc-0001",
+          "amount": 3
+        }
+      ]
+    },
+    {
+      "name": "query-0005",
+      "resources": [
+        {
+          "resourceClass": "rc-0002",
+          "amount": 2
+        }
+      ]
+    },
+    {
+      "name": "query-0006",
+      "resources": [
+        {
+          "resourceClass": "rc-0002",
+          "amount": 3
+        }
+      ],
+      "required": [
+        "tr-0004"
+      ]
+    },
+    {
+      "name": "query-0007",
+      "resources": [
+        {
+          "resourceClass": "rc-0001",
+          "amount": 4
+        }
+      ],
+      "required": [
+        "tr-0003"
+      ]
+    },
+    {
+      "name": "query-0008",
+      "resources": [
+        {
+          "resourceClass": "rc-0002",
+          "amount": 2
+        }
+      ],
+      "required": [
+        "tr-0003"
+      ]
+    },
+    {
+      "name": "query-0009",
+      "resources": [
+        {
+          "resourceClass": "rc-0001",
+          "amount": 2
+        },
+        {
+          "resourceClass": "rc-0002",
+          "amount": 3
+        }
+      ]
+    },
+    {
+      "name": "query-0010",
+      "resources": [
+        {
+          "resourceClass": "rc-0001",
+          "amount": 2
+        }
+      ],
+      "required": [
+        "tr-0002"
+      ]
+    }
+  ],
+  "allocations": [
+    {
+      "name": "alloc-0001",
+      "claims": [
+        {
+          "provider": "rp-0009",
+          "resourceClass": "rc-0001",
+          "amount": 1
+        }
+      ]
+    },
+    {
+      "name": "alloc-0002",
+      "claims": [
+        {
+          "provider": "rp-0003",
+          "resourceClass": "rc-0002",
+          "amount": 1
+        },
+        {
+          "provider": "rp-0003",
+          "resourceClass": "rc-0001",
+          "amount": 2
+        }
+      ]
+    },
+    {
+      "name": "alloc-0003",
+      "claims": [
+        {
+          "provider": "rp-0009",
+          "resourceClass": "rc-0001",
+          "amount": 1
+        }
+      ]
+    },
+    {
+      "name": "alloc-0004",
+      "claims": [
+        {
+          "provider": "rp-0007",
+          "resourceClass": "rc-0002",
+          "amount": 2
+        },
+        {
+          "provider": "rp-0003",
+          "resourceClass": "rc-0002",
+          "amount": 1
+        }
+      ]
+    },
+    {
+      "name": "alloc-0005",
+      "claims": [
+        {
+          "provider": "rp-0010",
+          "resourceClass": "rc-0001",
+          "amount": 3
+        },
+        {
+          "provider": "rp-0001",
+          "resourceClass": "rc-0002",
+          "amount": 1
+        }
+      ]
+    },
+    {
+      "name": "alloc-0006",
+      "claims": [
+        {
+          "provider": "rp-0008",
+          "resourceClass": "rc-0002",
+          "amount": 2
+        }
+      ]
+    },
+    {
+      "name": "alloc-0007",
+      "claims": [
+        {
+          "provider": "rp-0004",
+          "resourceClass": "rc-0002",
+          "amount": 3
+        }
+      ]
+    },
+    {
+      "name": "alloc-0008",
+      "claims": [
+        {
+          "provider": "rp-0008",
+          "resourceClass": "rc-0002",
+          "amount": 2
+        },
+        {
+          "provider": "rp-0005",
+          "resourceClass": "rc-0001",
+          "amount": 2
+        }
+      ]
+    },
+    {
+      "name": "alloc-0009",
+      "claims": [
+        {
+          "provider": "rp-0009",
+          "resourceClass": "rc-0001",
+          "amount": 1
+        },
+        {
+          "provider": "rp-0007",
+          "resourceClass": "rc-0002",
+          "amount": 3
+        }
+      ]
+    },
+    {
+      "name": "alloc-0010",
+      "claims": [
+        {
+          "provider": "rp-0005",
+          "resourceClass": "rc-0001",
+          "amount": 3
+        },
+        {
+          "provider": "rp-0006",
+          "resourceClass": "rc-0002",
+          "amount": 2
+        }
+      ]
+    }
+  ]
+}

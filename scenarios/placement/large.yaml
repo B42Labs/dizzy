@@ -1,0 +1,33 @@
+name: large
+seed: 42                        # deterministic; same seed => same plan
+
+# The largest forest, for query and claim latency under a real population. It has
+# four resource classes, one more than `placement apply --resource-classes
+# standard` can map; add --set resources.resource_classes=3 for that.
+resources:
+  resource_classes: 4
+  traits:           16
+  providers:        200
+  allocations:      300
+  queries:          200
+
+distribution:
+  children_per_provider:    { min: 0, max: 5 }
+  tree_depth:               { min: 1, max: 3 }
+  inventories_per_provider: { min: 1, max: 3 }
+  inventory_total:          { min: 32, max: 256 }
+  traits_per_provider:      { min: 0, max: 4 }
+  resources_per_query:      { min: 1, max: 3 }
+  claims_per_allocation:    { min: 1, max: 3 }
+  amount_per_claim:         { min: 1, max: 16 }
+  required_trait_ratio:     0.5
+  inventory_update_ratio:   0.3
+
+chaos:                                 # `placement chaos --scenario scenarios/placement/large.yaml` runs as-is
+  duration: 1h
+  interval: { min: 200ms, max: 3s }
+  parallel: { max: 4 }
+  churn_ratio: 0.5
+  target_fill: 0.8
+  query_ratio: 0.5                     # probability per step of one candidate query
+  lifecycle_ratio: 0.3                 # probability per step without a query of updating one provider's totals
