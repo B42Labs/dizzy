@@ -392,8 +392,8 @@ func TestSecretRefIsTheSecretHref(t *testing.T) {
 	ts := httptest.NewServer(http.NotFoundHandler())
 	defer ts.Close()
 	c, _ := testClient(ts)
-	if got, want := c.secretRef("abc"), ts.URL+"/v1/secrets/abc"; got != want {
-		t.Errorf("secretRef = %q, want %q", got, want)
+	if got, want := c.SecretRef("abc"), ts.URL+"/v1/secrets/abc"; got != want {
+		t.Errorf("SecretRef = %q, want %q", got, want)
 	}
 }
 
