@@ -8,6 +8,7 @@ import (
 	"reflect"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -1839,5 +1840,152 @@ func TestRunUnboundedRolling(t *testing.T) {
 	}
 	if r.Decisions != nil || r.Deletes == 0 {
 		t.Errorf("decisions=%d deletes=%d, want nil and above 0", len(r.Decisions), r.Deletes)
+	}
+}
+
+// countingQueries builds n queries that count their runs into runs and return
+// err.
+func countingQueries(n int, runs *atomic.Int64, err error) []Query {
+	queries := make([]Query, n)
+	for i := range queries {
+		queries[i] = Query{
+			Key: fmt.Sprintf("query-%d", i), Kind: "candidate_query",
+			Run: func(context.Context) error { runs.Add(1); return err },
+		}
+	}
+	return queries
+}
+
+// TestRunRejectsInvalidQueryRatio asserts a ratio outside 0 to 1, NaN included,
+// is refused by name.
+func TestRunRejectsInvalidQueryRatio(t *testing.T) {
+	for _, ratio := range []float64{-0.1, 1.1, math.NaN()} {
+		cfg := validConfig()
+		cfg.QueryRatio = ratio
+		want := fmt.Sprintf("chaos query-ratio must be between 0 and 1, got %v", ratio)
+		if err := cfg.Validate(); err == nil || err.Error() != want {
+			t.Errorf("Validate() = %v, want %q", err, want)
+		}
+	}
+	for _, ratio := range []float64{0, 1} {
+		cfg := validConfig()
+		cfg.QueryRatio = ratio
+		if err := cfg.Validate(); err != nil {
+			t.Errorf("Validate() with a ratio of %v = %v, want nil", ratio, err)
+		}
+	}
+}
+
+// TestRunWithoutQueriesDrawsNothing asserts either closed gate, no queries or a
+// ratio of 0, leaves the schedule what it is for the graph without either field.
+func TestRunWithoutQueriesDrawsNothing(t *testing.T) {
+	schedule := func(change func(*Config)) []Decision {
+		cfg := mutConfig()
+		change(&cfg)
+		r, err := Run(t.Context(), mutableNodes(newMutFake(), 4), 7, cfg, newFakeClock())
+		if err != nil {
+			t.Fatalf("Run: %v", err)
+		}
+		return r.Decisions
+	}
+	want := schedule(func(*Config) {})
+	var runs atomic.Int64
+	if got := schedule(func(c *Config) { c.QueryRatio = 0.9 }); !reflect.DeepEqual(got, want) {
+		t.Error("a query ratio without queries changed the schedule")
+	}
+	if got := schedule(func(c *Config) { c.Queries = countingQueries(3, &runs, nil) }); !reflect.DeepEqual(got, want) {
+		t.Error("queries at a ratio of 0 changed the schedule")
+	}
+	if n := runs.Load(); n != 0 {
+		t.Errorf("%d queries ran at a ratio of 0", n)
+	}
+}
+
+// TestRunQueriesDeterministicSchedule asserts two runs with queries and the same
+// seed draw the identical schedule, with queries, mutations, creates and deletes
+// in it, and that each decision names a configured query.
+func TestRunQueriesDeterministicSchedule(t *testing.T) {
+	cfg := mutConfig()
+	var runs atomic.Int64
+	cfg.Queries, cfg.QueryRatio = countingQueries(3, &runs, nil), 0.5
+	var results []*Result
+	for range 2 {
+		r, err := Run(t.Context(), mutableNodes(newMutFake(), 4), 7, cfg, newFakeClock())
+		if err != nil {
+			t.Fatalf("Run: %v", err)
+		}
+		results = append(results, r)
+	}
+	if !reflect.DeepEqual(results[0].Decisions, results[1].Decisions) {
+		t.Error("schedules with queries differ for the same seed/config")
+	}
+	actions := countActions(results[0])
+	for _, action := range []string{"create", "delete", "mutate", "query"} {
+		if actions[action] == 0 {
+			t.Errorf("no %s was scheduled; the test exercises nothing: %v", action, actions)
+		}
+	}
+	for _, d := range results[0].Decisions {
+		if d.Action == "query" && (d.Kind != "candidate_query" || !strings.HasPrefix(d.Key, "query-")) {
+			t.Errorf("query decision %+v does not name its query", d)
+		}
+	}
+}
+
+// TestRunQueriesLeavePopulationAlone asserts queries count into Mutates and the
+// time buckets, and create, delete and keep nothing.
+func TestRunQueriesLeavePopulationAlone(t *testing.T) {
+	cfg := validConfig()
+	var runs atomic.Int64
+	cfg.Queries, cfg.QueryRatio = countingQueries(3, &runs, nil), 1
+	r, err := Run(t.Context(), mutableNodes(newMutFake(), 4), 7, cfg, newFakeClock())
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if r.Mutates == 0 || r.Mutates != len(r.Decisions) || int64(r.Mutates) != runs.Load() {
+		t.Errorf("%d mutates, %d decisions, %d queries run, want them equal and positive", r.Mutates, len(r.Decisions), runs.Load())
+	}
+	if r.PopMax != 0 || r.Creates != 0 || r.Deletes != 0 || len(r.Created) != 0 {
+		t.Errorf("queries changed the population: %+v", r)
+	}
+	attempted := 0
+	for _, b := range r.Buckets {
+		attempted += b.Stats.Attempted
+	}
+	if attempted != r.Mutates {
+		t.Errorf("buckets hold %d operations, want %d", attempted, r.Mutates)
+	}
+}
+
+// TestRunFailingQueryIsTolerated asserts a failing query lands in its bucket's
+// errors under its label and stops neither the run nor the other operations.
+func TestRunFailingQueryIsTolerated(t *testing.T) {
+	cfg := validConfig()
+	var runs atomic.Int64
+	cfg.Queries, cfg.QueryRatio = countingQueries(1, &runs, errors.New("no")), 0.5
+	cfg.Classify = func(err error) string {
+		if err == nil {
+			return ""
+		}
+		return "transient"
+	}
+	r, err := Run(t.Context(), mutableNodes(newMutFake(), 4), 7, cfg, newFakeClock())
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	failed, labelled := 0, 0
+	for _, b := range r.Buckets {
+		failed += b.Stats.Failed
+		for _, e := range b.Errors {
+			if e.Kind == "transient" {
+				labelled += e.Count
+			}
+		}
+	}
+	if int64(failed) != runs.Load() || labelled != failed || failed == 0 {
+		t.Errorf("%d queries ran, %d failures of which %d labelled, want them equal and positive", runs.Load(), failed, labelled)
+	}
+	if r.Creates == 0 || r.Deletes == 0 {
+		t.Errorf("the run stopped churning: %d creates, %d deletes", r.Creates, r.Deletes)
 	}
 }

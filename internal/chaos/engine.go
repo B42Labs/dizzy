@@ -7,7 +7,8 @@
 // exist are ever created. It also draws an optional mutate action
 // — an in-place change of a live instance (e.g. a volume extend) that is neither
 // a create nor a delete, bounded to at most once per instance lifetime unless
-// the node is pinned. A pinned node is created before any other decision and
+// the node is pinned — and an optional query, a read that belongs to no node
+// and leaves the population alone. A pinned node is created before any other decision and
 // never deleted, so it lives until the caller's teardown. Nodes that share a
 // Roll value form a rolling set, which the engine keeps whole and replaces one
 // root at a time: once every node of the set is present, a delete of a root
@@ -65,7 +66,9 @@ const (
 // controller pulls toward. ResizeRatio is the per-step probability of drawing a
 // mutation (a live node's in-place change, e.g. a volume extend) instead of a
 // create/delete, and is only consulted when the graph has mutable nodes.
-// Classify optionally labels an operation error for the per-bucket error
+// QueryRatio is the per-step probability of drawing one of Queries instead of
+// any of these, and is only consulted when Queries is not empty; the mutation is
+// then drawn on the remaining steps. Classify optionally labels an operation error for the per-bucket error
 // breakdown; a service builder sets it to its own classifier so the labels
 // match the metrics report, and when nil a minimal default labels only
 // canceled/timeout/other. Per-operation retry and timeout are the builder's
@@ -91,6 +94,8 @@ type Config struct {
 	ChurnRatio  float64
 	TargetFill  float64
 	ResizeRatio float64
+	Queries     []Query
+	QueryRatio  float64
 	Concurrency int
 	Classify    func(error) string
 	Unbounded   bool
@@ -144,13 +149,16 @@ func (c Config) Validate() error {
 	if math.IsNaN(c.ResizeRatio) || c.ResizeRatio < 0 || c.ResizeRatio > 1 {
 		return fmt.Errorf("chaos resize-ratio must be between 0 and 1, got %v", c.ResizeRatio)
 	}
+	if math.IsNaN(c.QueryRatio) || c.QueryRatio < 0 || c.QueryRatio > 1 {
+		return fmt.Errorf("chaos query-ratio must be between 0 and 1, got %v", c.QueryRatio)
+	}
 	return nil
 }
 
 // Result is the outcome of a churn run: the deterministic decision log, the
 // resources still live at the end (for the run record and cleanup), churn
 // counters, the population series summary, and per-time-bucket latency/error
-// statistics. An unbounded run keeps no decision log, so its Decisions is nil,
+// statistics. Mutates counts the queries along with the mutations. An unbounded run keeps no decision log, so its Decisions is nil,
 // and its BucketWidth is the width of its buckets; a bounded run's BucketWidth
 // is 0.
 type Result struct {
@@ -169,7 +177,8 @@ type Result struct {
 }
 
 // Decision is one scheduled action in the run's deterministic schedule. Action
-// is "create", "delete", "mutate", or "noop"; Kind and Key are empty for a noop.
+// is "create", "delete", "mutate", "query", or "noop"; Kind and Key name the
+// query for a query and are empty for a noop.
 type Decision struct {
 	Offset time.Duration
 	Action string
@@ -241,6 +250,16 @@ type Node struct {
 	Create  func(ctx context.Context, ids map[string]string) (resource.Resource, error)
 	Delete  func(ctx context.Context, ids map[string]string, res resource.Resource) error
 	Mutate  func(ctx context.Context, ids map[string]string, res resource.Resource) error
+}
+
+// Query is a read that belongs to no node and changes no population. Key and
+// Kind name it in the decision log. Run is a closure a per-service builder
+// supplies, capturing its own cloud client; the engine may draw one query any
+// number of times and run several at once.
+type Query struct {
+	Key  string
+	Kind resource.Kind
+	Run  func(ctx context.Context) error
 }
 
 // Run executes a churn/soak run over nodes, bounded temporally by cfg and
@@ -726,19 +745,21 @@ func (e *engine) drawDelay() time.Duration {
 
 // step makes and dispatches one churn decision. When the graph has pinned or
 // rolling nodes it first creates one of the absent pinned or rolling nodes
-// whose parents are present, if any. When the graph is mutable it then draws,
-// with probability ResizeRatio, a mutation of a live node that is not yet
+// whose parents are present, if any. When the config has queries it then draws,
+// with probability QueryRatio, one of them. When the graph is mutable it then
+// draws, with probability ResizeRatio, a mutation of a live node that is not yet
 // mutated or is pinned; otherwise it picks a create or a delete from the
 // currently valid candidates, biased by the controller. A delete of a rolling
 // root rolls its set. It transitions the logical inventory, records the
 // decision, and launches the operation. With no valid action it records a
 // no-op.
 //
-// The eager create draws only from a non-empty candidate list and the mutate
-// draw is gated on mutable and ResizeRatio, so a graph without pinned, rolling
-// or mutable nodes never touches the RNG here, keeping the create/delete
-// decision schedule for such a graph byte-for-byte what it was before any of
-// them existed.
+// The eager create draws only from a non-empty candidate list, the query draw is
+// gated on Queries and QueryRatio, and the mutate draw on mutable and
+// ResizeRatio, so a graph without pinned, rolling or mutable nodes and without
+// queries never touches the RNG here, keeping the create/delete decision
+// schedule for such a graph byte-for-byte what it was before any of them
+// existed.
 func (e *engine) step(ctx context.Context, offset time.Duration) {
 	if cands := e.eagerCreateCandidates(); len(cands) > 0 {
 		idx := cands[e.rng.Intn(len(cands))]
@@ -746,6 +767,15 @@ func (e *engine) step(ctx context.Context, offset time.Duration) {
 		e.record(Decision{Offset: offset, Action: "create", Kind: nd.Kind, Key: nd.Key})
 		slog.Info("churn create", "kind", nd.Kind, "key", nd.Key, "offset", offset.Round(time.Millisecond))
 		e.dispatchCreate(ctx, idx, offset)
+		e.samplePopulation()
+		return
+	}
+
+	if len(e.cfg.Queries) > 0 && e.cfg.QueryRatio > 0 && e.rng.Float64() < e.cfg.QueryRatio {
+		q := e.cfg.Queries[e.rng.Intn(len(e.cfg.Queries))]
+		e.record(Decision{Offset: offset, Action: "query", Kind: q.Kind, Key: q.Key})
+		slog.Info("churn query", "kind", q.Kind, "key", q.Key, "offset", offset.Round(time.Millisecond))
+		e.dispatchQuery(ctx, q, offset)
 		e.samplePopulation()
 		return
 	}
@@ -843,7 +873,7 @@ func (e *engine) record(d Decision) {
 		e.creates++
 	case "delete":
 		e.deletes++
-	case "mutate":
+	case "mutate", "query":
 		e.mutates++
 	}
 	if !e.cfg.Unbounded {
@@ -1124,6 +1154,20 @@ func (e *engine) dispatchMutate(ctx context.Context, idx int, offset time.Durati
 		ids := resolveIDs(parentKeys, parentOps)
 		t0 := time.Now()
 		err := nd.Mutate(e.opContext(ctx), ids, res)
+		e.res.add(outcome{offset: offset, latency: time.Since(t0), success: err == nil, errKind: e.classify(err)})
+	})
+}
+
+// dispatchQuery launches a query. It waits for no other operation and touches no
+// node, so all it needs is a concurrency slot.
+func (e *engine) dispatchQuery(ctx context.Context, q Query, offset time.Duration) {
+	e.launch(ctx, &op{done: make(chan struct{})}, offset, func() {
+		if !e.await(ctx, nil, nil) {
+			return
+		}
+		defer e.release(nil)
+		t0 := time.Now()
+		err := q.Run(e.opContext(ctx))
 		e.res.add(outcome{offset: offset, latency: time.Since(t0), success: err == nil, errKind: e.classify(err)})
 	})
 }

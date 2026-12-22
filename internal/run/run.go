@@ -77,9 +77,10 @@ type Record struct {
 type ChaosStats struct {
 	Creates int `json:"creates"`
 	Deletes int `json:"deletes"`
-	// Mutates counts the in-place mutations (Cinder volume extends) a churn run
-	// drew. It is omitempty so a Neutron churn record, which never mutates, keeps
-	// its shape, and an older record without the field loads as zero.
+	// Mutates counts the in-place mutations (e.g. Cinder volume extends) and the
+	// queries (Placement allocation candidates) a churn run drew. It is omitempty
+	// so a Neutron churn record, which draws neither, keeps its shape, and an
+	// older record without the field loads as zero.
 	Mutates    int           `json:"mutates,omitempty"`
 	Cycles     int           `json:"cycles"`
 	PopMin     int           `json:"popMin"`
