@@ -1,10 +1,12 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"time"
 
 	"github.com/B42Labs/dizzy/internal/chaos"
@@ -23,10 +25,13 @@ import (
 // lane's cleanup, leak-check and observe handles, also for a cleanup-only
 // lane, and for a persona's lane it also runs the service's read-only
 // pre-checks and adds the service's nodes to the lane's churn graph. It
-// creates nothing in the cloud.
+// creates nothing in the cloud. rank orders the bindings of one lane: a service
+// whose binding reads what another one left in the input ranks above it. Each
+// binding runs its cleanup before those of lower rank.
 type mixService struct {
 	persona string // the one persona whose lane the service extends
-	bind    func(ctx context.Context, opts *globalOptions, in mixLaneInput, cloud string, l *mix.Lane) error
+	rank    int
+	bind    func(ctx context.Context, opts *globalOptions, in *mixLaneInput, cloud string, l *mix.Lane) error
 }
 
 // mixServices holds the binding of every opt-in service this build supports,
@@ -36,25 +41,33 @@ type mixService struct {
 // globalOptions of the command, the cloud, --timeout and --concurrency, which
 // internal/mix cannot see. Octavia binds to the gardener persona alone, as #71
 // gives load balancers to the Gardener persona only.
-var mixServices = map[string]mixService{mixplan.ServiceOctavia: {persona: "gardener", bind: bindMixOctavia}}
+var mixServices = map[string]mixService{
+	mixplan.ServiceOctavia: {persona: "gardener", rank: 1, bind: bindMixOctavia},
+}
 
-// bindMixServices binds every opt-in service of in.services, in order, to the
-// lane l of the persona in.name, looking each up in kinds. A service this
-// build does not define fails the lane before any call, and a service of
-// another persona is skipped, so the lanes of the personas that use no
-// service stay as they are. A binder's error comes back naming the persona and
-// the service. It takes kinds as a parameter, where buildMixLane passes
-// mixServices, so tests can bind fake services.
+// bindMixServices binds every opt-in service of in.services to the lane l of
+// the persona in.name, looking each up in kinds. A service this build does not
+// define fails the lane before any call. The others bind in ascending rank,
+// whatever order the scenario lists them in, and all get the same copy of in,
+// so a binder sees what an earlier one set. A service of another persona is
+// skipped, so the lanes of the personas that use no service stay as they are. A
+// binder's error comes back naming the persona and the service. It takes kinds
+// as a parameter, where buildMixLane passes mixServices, so tests can bind fake
+// services.
 func bindMixServices(ctx context.Context, opts *globalOptions, in mixLaneInput, cloud string, l *mix.Lane, kinds map[string]mixService) error {
 	for _, name := range in.services {
-		svc, ok := kinds[name]
-		if !ok {
+		if _, ok := kinds[name]; !ok {
 			return fmt.Errorf("opt-in service %q is not defined by this build of dizzy", name)
 		}
+	}
+	byRank := slices.Clone(in.services)
+	slices.SortStableFunc(byRank, func(a, b string) int { return cmp.Compare(kinds[a].rank, kinds[b].rank) })
+	for _, name := range byRank {
+		svc := kinds[name]
 		if svc.persona != in.name {
 			continue
 		}
-		if err := svc.bind(ctx, opts, in, cloud, l); err != nil {
+		if err := svc.bind(ctx, opts, &in, cloud, l); err != nil {
 			return fmt.Errorf("persona %q: opt-in service %q: %w", in.name, name, err)
 		}
 	}
@@ -72,10 +85,11 @@ func bindMixServices(ctx context.Context, opts *globalOptions, in mixLaneInput, 
 //
 // For a persona's lane it then refuses a persona without a frontend, runs the
 // Octavia quota pre-check of the project against the frontend, and builds the
-// frontend's nodes, each member in the rolling set of its worker, and adds
-// them to the lane's rolling graph. The engine's classifier gains the Octavia
-// labels, and one info line names the frontend it bound.
-func bindMixOctavia(ctx context.Context, opts *globalOptions, in mixLaneInput, cloud string, l *mix.Lane) error {
+// frontend's nodes, each member in the rolling set of its worker and each
+// certificate stored through in.certificates, and adds them to the lane's
+// rolling graph. The engine's classifier gains the Octavia labels, and one info
+// line names the frontend it bound.
+func bindMixOctavia(ctx context.Context, opts *globalOptions, in *mixLaneInput, cloud string, l *mix.Lane) error {
 	ls, err := config.NewLoadBalancerStack(ctx, cloud)
 	if err != nil {
 		return fmt.Errorf("creating load-balancer clients: %w", err)
@@ -95,7 +109,7 @@ func bindMixOctavia(ctx context.Context, opts *globalOptions, in mixLaneInput, c
 	if err := octavia.PrecheckFrontendQuota(ctx, ls.LoadBalancer, f); err != nil {
 		return err
 	}
-	nodes, err := octaviagraph.BuildFrontend(f, client, nil, rollValues(l.Nodes), opts.timeout)
+	nodes, err := octaviagraph.BuildFrontend(f, client, in.certificates, rollValues(l.Nodes), opts.timeout)
 	if err != nil {
 		return fmt.Errorf("building load-balancer graph: %w", err)
 	}

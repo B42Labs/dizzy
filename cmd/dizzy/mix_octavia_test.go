@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/B42Labs/dizzy/internal/barbican"
 	"github.com/B42Labs/dizzy/internal/chaos"
 	"github.com/B42Labs/dizzy/internal/chaos/novagraph"
 	"github.com/B42Labs/dizzy/internal/metrics"
@@ -57,7 +58,7 @@ func TestBindMixServices(t *testing.T) {
 	boom := errors.New("boom")
 	var bound []string
 	kinds := func(err error) map[string]mixService {
-		return map[string]mixService{"octavia": {persona: "gardener", bind: func(_ context.Context, _ *globalOptions, in mixLaneInput, cloud string, l *mix.Lane) error {
+		return map[string]mixService{"octavia": {persona: "gardener", bind: func(_ context.Context, _ *globalOptions, in *mixLaneInput, cloud string, l *mix.Lane) error {
 			bound = append(bound, in.name+" "+cloud+" "+l.Name)
 			return err
 		}}}
@@ -110,6 +111,53 @@ func TestBindMixServices(t *testing.T) {
 			t.Errorf("bindMixServices = %v, want %q", err, want)
 		}
 	})
+}
+
+// TestBindMixServicesOrder confirms the services bind by rank whatever order
+// they are listed in, that a binder sees what an earlier one set while the
+// caller's input stays as it was, and that an unknown name anywhere in the list
+// runs no binder.
+func TestBindMixServicesOrder(t *testing.T) {
+	var bound []string
+	store := &barbican.Client{}
+	kinds := map[string]mixService{
+		"first": {persona: "gardener", rank: 0, bind: func(_ context.Context, _ *globalOptions, in *mixLaneInput, _ string, _ *mix.Lane) error {
+			bound = append(bound, "first")
+			in.certificates = store
+			return nil
+		}},
+		"second": {persona: "gardener", rank: 1, bind: func(_ context.Context, _ *globalOptions, in *mixLaneInput, _ string, _ *mix.Lane) error {
+			bound = append(bound, "second")
+			if in.certificates != store {
+				t.Errorf("the second binder got the store %v, want the one the first binder set", in.certificates)
+			}
+			return nil
+		}},
+	}
+	for _, tc := range []struct{ services, want []string }{
+		{[]string{"first", "second"}, []string{"first", "second"}},
+		{[]string{"second", "first"}, []string{"first", "second"}},
+		{[]string{"first", "nope"}, nil},
+		{[]string{"nope", "first"}, nil},
+	} {
+		bound = nil
+		services := slices.Clone(tc.services)
+		in := mixLaneInput{name: "gardener", services: services}
+		err := bindMixServices(context.Background(), &globalOptions{}, in, "tenant", &mix.Lane{Name: "gardener"}, kinds)
+		if tc.want == nil {
+			if want := `opt-in service "nope" is not defined by this build of dizzy`; err == nil || err.Error() != want {
+				t.Errorf("bindMixServices(%q) = %v, want %q", tc.services, err, want)
+			}
+		} else if err != nil {
+			t.Errorf("bindMixServices(%q) = %v, want nil", tc.services, err)
+		}
+		if !slices.Equal(bound, tc.want) {
+			t.Errorf("bindMixServices(%q) bound %q, want %q", tc.services, bound, tc.want)
+		}
+		if in.certificates != nil || !slices.Equal(services, tc.services) {
+			t.Errorf("bindMixServices(%q) changed the caller's input to store %v and services %q", tc.services, in.certificates, services)
+		}
+	}
 }
 
 // TestBuildMixLaneBindsServices confirms buildMixLane binds the opt-in
@@ -543,7 +591,7 @@ func TestBindMixOctavia(t *testing.T) {
 		log := &octaviaCallLog{}
 		l := lane(log, nil)
 		in := mixLaneInput{name: "gardener", runID: "run1234-gardener", recorded: recorded}
-		if err := bindMixOctavia(context.Background(), opts, in, "oct", l); err != nil {
+		if err := bindMixOctavia(context.Background(), opts, &in, "oct", l); err != nil {
 			t.Fatalf("bindMixOctavia: %v", err)
 		}
 		if l.Nodes != nil {
@@ -586,7 +634,7 @@ func TestBindMixOctavia(t *testing.T) {
 			fc := newFakeOctaviaCloud(t, tc.replies)
 			l := lane(&octaviaCallLog{}, tc.nodes)
 			in := mixLaneInput{name: "gardener", runID: "run1234-gardener", persona: tc.persona}
-			err := bindMixOctavia(context.Background(), opts, in, "oct", l)
+			err := bindMixOctavia(context.Background(), opts, &in, "oct", l)
 			if err == nil || (tc.prefix && !strings.HasPrefix(err.Error(), tc.want)) || (!tc.prefix && err.Error() != tc.want) {
 				t.Errorf("bindMixOctavia = %v, want %q", err, tc.want)
 			}
@@ -613,7 +661,7 @@ func TestBindMixOctavia(t *testing.T) {
 		fc := newFakeOctaviaCloud(t, map[string]octaviaReply{"GET " + octaviaQuotaPath: {http.StatusOK, octaviaTightQuota}})
 		l := lane(&octaviaCallLog{}, rolling)
 		in := mixLaneInput{name: "gardener", runID: "run1234-gardener", persona: ps}
-		if err := bindMixOctavia(context.Background(), opts, in, "oct", l); err != nil {
+		if err := bindMixOctavia(context.Background(), opts, &in, "oct", l); err != nil {
 			t.Fatalf("bindMixOctavia: %v", err)
 		}
 		if len(l.Nodes) != len(rolling)+frontendNodes {

@@ -12,6 +12,7 @@ import (
 
 	"github.com/B42Labs/dizzy/internal/chaos"
 	"github.com/B42Labs/dizzy/internal/chaos/novagraph"
+	"github.com/B42Labs/dizzy/internal/chaos/octaviagraph"
 	"github.com/B42Labs/dizzy/internal/config"
 	"github.com/B42Labs/dizzy/internal/metrics"
 	"github.com/B42Labs/dizzy/internal/mix"
@@ -56,7 +57,9 @@ func newMixCmd(opts *globalOptions) *cobra.Command {
 // comes from, which bindMixServices binds to the personas that use them.
 // recorded are the created entries of the record whose persona is the lane's
 // name, nil without a record; a service binding reads what the record knows
-// from them, such as the pool ids its members are observed below. Each lane's
+// from them, such as the pool ids its members are observed below. certificates
+// is where a later service binding stores the certificates of its listeners: the
+// binding of the key manager sets it, and it is nil without one. Each lane's
 // client records into a child of overall.
 type mixLaneInput struct {
 	name, cloud, runID, scenario string
@@ -66,6 +69,7 @@ type mixLaneInput struct {
 	overall                      *metrics.Collector
 	services                     []string
 	recorded                     []resource.Resource
+	certificates                 octaviagraph.CertificateStore
 }
 
 // buildMixLane authenticates one lane against its cloud and binds its compute
