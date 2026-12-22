@@ -139,6 +139,103 @@ func TestStoreSecretQuota(t *testing.T) {
 	}
 }
 
+// TestStoreCertificate confirms StoreCertificate POSTs the bundle as an opaque
+// secret with the options StoreSecret uses, under the certificate's
+// deterministic name, returns the id Barbican answers with, and records one
+// secret create.
+func TestStoreCertificate(t *testing.T) {
+	bundle := []byte{0x30, 0x82, 0x00, 0xff, 0x01}
+	var body map[string]any
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || r.URL.Path != "/v1/secrets" {
+			t.Errorf("request %s %s, want POST /v1/secrets", r.Method, r.URL.Path)
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Errorf("decoding store body: %v", err)
+		}
+		writeJSON(w, http.StatusCreated, `{"secret_ref":"https://kv/v1/secrets/crt-id"}`)
+	}))
+	defer ts.Close()
+	c, m, reader := telemetryTestClient(t, ts)
+
+	got, err := c.StoreCertificate(context.Background(), "crt-0001", bundle)
+	if err != nil {
+		t.Fatalf("StoreCertificate: %v", err)
+	}
+	want := resource.Resource{Kind: KindSecret, Logical: "crt-0001", Name: "dizzy-run0-crt-0001", ID: "crt-id"}
+	if got != want {
+		t.Errorf("StoreCertificate = %+v, want %+v", got, want)
+	}
+	for key, want := range map[string]string{
+		"name":                     "dizzy-run0-crt-0001",
+		"secret_type":              "opaque",
+		"payload":                  base64.StdEncoding.EncodeToString(bundle),
+		"payload_content_type":     "application/octet-stream",
+		"payload_content_encoding": "base64",
+	} {
+		if body[key] != want {
+			t.Errorf("store body %s = %v, want %q", key, body[key], want)
+		}
+	}
+	if st := statsOf(m.Aggregate(time.Second), "secret"); st.Attempted != 1 || st.Succeeded != 1 {
+		t.Errorf("secret samples = %+v, want 1 succeeded", st)
+	}
+	if got := metricPoints(t, reader, "dizzy.operation.duration"); !pointsEqual(got, map[string]string{"kind": "secret", "operation": "create", "outcome": "success"}) {
+		t.Errorf("operation points = %v, want one successful secret create", got)
+	}
+}
+
+// TestStoreCertificateRejectsEmptyBundle confirms a nil and an empty bundle are
+// refused before any request.
+func TestStoreCertificateRejectsEmptyBundle(t *testing.T) {
+	ts := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+	}))
+	defer ts.Close()
+	c, m := testClient(ts)
+
+	for name, bundle := range map[string][]byte{"nil": nil, "empty": {}} {
+		t.Run(name, func(t *testing.T) {
+			got, err := c.StoreCertificate(context.Background(), "crt-0001", bundle)
+			if want := `certificate "crt-0001" has an empty bundle`; err == nil || err.Error() != want {
+				t.Errorf("StoreCertificate = %v, want %q", err, want)
+			}
+			if got != (resource.Resource{}) {
+				t.Errorf("StoreCertificate = %+v, want the zero resource", got)
+			}
+		})
+	}
+	if agg := m.Aggregate(time.Second); agg.Overall.Attempted != 0 {
+		t.Errorf("recorded %d samples, want none", agg.Overall.Attempted)
+	}
+}
+
+// TestStoreCertificateQuota confirms a 403 whose body names the quota threads
+// ErrQuota into the error, and that neither the error nor the orphan warning
+// carries the bundle, which holds a private key.
+func TestStoreCertificateQuota(t *testing.T) {
+	logs := captureLog(t)
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		writeJSON(w, http.StatusForbidden, `{"code":403,"title":"Forbidden","description":"Creation not allowed because a quota has been reached"}`)
+	}))
+	defer ts.Close()
+	c, _ := testClient(ts)
+
+	bundle := []byte("not a real bundle, only bytes to look for")
+	_, err := c.StoreCertificate(context.Background(), "crt-0001", bundle)
+	if !errors.Is(err, ErrQuota) || !strings.Contains(err.Error(), `creating secret "crt-0001"`) {
+		t.Fatalf("StoreCertificate = %v, want ErrQuota naming the secret", err)
+	}
+	if out := logs.String(); !strings.Contains(out, "name=dizzy-run0-crt-0001") {
+		t.Errorf("log %q does not name the possible orphan", out)
+	}
+	for _, payload := range []string{string(bundle), base64.StdEncoding.EncodeToString(bundle)} {
+		if strings.Contains(err.Error(), payload) || strings.Contains(logs.String(), payload) {
+			t.Errorf("the error %q or the log %q carries the bundle", err, logs.String())
+		}
+	}
+}
+
 // urlSafeKey is the pattern Barbican's secret metadata validator
 // (NewSecretMetadataValidator._check_string_url_safe) requires of every key.
 var urlSafeKey = regexp.MustCompile(`^[A-Za-z0-9_-]*$`)

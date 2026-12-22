@@ -25,10 +25,30 @@ import (
 // secret carries no metadata yet; StampSecret adds the run identity next. A
 // quota rejection is wrapped with ErrQuota so the executor fails fast.
 func (c *Client) StoreSecret(ctx context.Context, s barbicanplan.Secret, seed int64) (resource.Resource, error) {
-	name := resourceName(c.runID, s.Name)
+	return c.storeOpaque(ctx, s.Name, payload.Bytes(seed, int64(s.PayloadBytes)))
+}
+
+// StoreCertificate stores bundle, a certificate with its private key as
+// certificate.SelfSigned returns it, as one opaque secret under the
+// deterministic name of the logical name logical, the way StoreSecret stores a
+// synthetic payload. Octavia reads the certificate of a TLS-terminating
+// listener from such a secret. An empty bundle is refused without a request.
+// Neither the error nor the log carries any of the bundle. A quota rejection is
+// wrapped with ErrQuota.
+func (c *Client) StoreCertificate(ctx context.Context, logical string, bundle []byte) (resource.Resource, error) {
+	if len(bundle) == 0 {
+		return resource.Resource{}, fmt.Errorf("certificate %q has an empty bundle", logical)
+	}
+	return c.storeOpaque(ctx, logical, bundle)
+}
+
+// storeOpaque stores data as an opaque secret with the deterministic name of
+// logical, sent base64-encoded in the create request.
+func (c *Client) storeOpaque(ctx context.Context, logical string, data []byte) (resource.Resource, error) {
+	name := resourceName(c.runID, logical)
 	opts := secrets.CreateOpts{
 		Name:                   name,
-		Payload:                base64.StdEncoding.EncodeToString(payload.Bytes(seed, int64(s.PayloadBytes))),
+		Payload:                base64.StdEncoding.EncodeToString(data),
 		PayloadContentType:     contentTypeOctetStream,
 		PayloadContentEncoding: "base64",
 		SecretType:             secrets.OpaqueSecret,
@@ -52,9 +72,9 @@ func (c *Client) StoreSecret(ctx context.Context, s barbicanplan.Secret, seed in
 		// can still locate the orphan when they do not.
 		slog.Warn("create failed; a secret with this name may be orphaned in the cloud",
 			"name", name, "error", err)
-		return resource.Resource{}, wrapCreate(KindSecret, s.Name, err)
+		return resource.Resource{}, wrapCreate(KindSecret, logical, err)
 	}
-	return resource.Resource{Kind: KindSecret, Logical: s.Name, Name: name, ID: id}, nil
+	return resource.Resource{Kind: KindSecret, Logical: logical, Name: name, ID: id}, nil
 }
 
 // StampSecret writes the run identity onto a stored or generated secret as

@@ -26,7 +26,7 @@ func (c *Client) CreateContainer(ctx context.Context, ct barbicanplan.Container,
 		if !ok || s.ID == "" {
 			return resource.Resource{}, fmt.Errorf("container %q references secret %q that was not stored", ct.Name, logical)
 		}
-		refs = append(refs, containers.SecretRef{Name: logical, SecretRef: c.secretRef(s.ID)})
+		refs = append(refs, containers.SecretRef{Name: logical, SecretRef: c.SecretRef(s.ID)})
 	}
 
 	name := resourceName(c.runID, ct.Name)

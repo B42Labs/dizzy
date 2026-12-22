@@ -213,9 +213,10 @@ func runPrefix(runID string) string {
 	return namePrefix + runID + "-"
 }
 
-// secretRef builds the href Barbican identifies a secret by, the form a
-// container's secret_refs entry takes.
-func (c *Client) secretRef(id string) string {
+// SecretRef builds the href Barbican identifies the secret id by, the form a
+// container's secret_refs entry and an Octavia listener's TLS container
+// reference take.
+func (c *Client) SecretRef(id string) string {
 	return c.kv.ServiceURL("secrets", id)
 }
 
