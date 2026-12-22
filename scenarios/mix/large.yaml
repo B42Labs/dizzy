@@ -7,7 +7,7 @@ seed: 42                        # deterministic; same seed => same plan
 image: cirros
 flavor: m1.tiny
 
-services: []                    # opt-in services: octavia gives the gardener persona load balancers
+services: []                    # opt-in services: octavia gives the gardener persona load balancers, barbican with it TLS listeners
 
 resources:
   servers: 60                   # the server envelope the personas divide by their shares
@@ -34,6 +34,8 @@ personas:
       loadbalancers: 1                        # per cluster, VIP on the cluster's network
       listeners: 2                            # per load balancer: ports 80 and 443, each with a pool of every worker
       health_monitors: true                   # a TCP health monitor on every pool
+      tls_share: 0.5                          # share of the load balancers whose port 443 terminates TLS; read only with barbican too
+      service_user: ""                        # Keystone user ID of Octavia's service user, given read access to the certificates; "" grants none
   legacy:                                     # long-lived servers changed in place until teardown
     share: 0.2                                # share of resources.servers
     cloud: ""                                 # clouds.yaml entry of the persona's project; "" uses --os-cloud

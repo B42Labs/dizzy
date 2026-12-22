@@ -132,8 +132,8 @@ func gardenerPersona() Persona {
 }
 
 // TestValidateOctavia covers the checks Validate runs on a persona's octavia
-// frontend, in their order: the opt-in, the frontend's own checks, and the
-// networks and servers it takes from the compute plan, a member's load
+// frontend, in their order: the opt-in, the frontend's own checks, the opt-in
+// a certificate needs, and the networks and servers it takes from the compute plan, a member's load
 // balancer found through its pool and listener.
 func TestValidateOctavia(t *testing.T) {
 	tests := []struct {
@@ -150,6 +150,9 @@ func TestValidateOctavia(t *testing.T) {
 			`persona "gardener" has an octavia plan, but services does not list "octavia"`},
 		{"invalid frontend", []string{ServiceOctavia}, func(f *octaviaplan.Frontend) { f.Members[0].Port = 0 },
 			`persona "gardener": octavia: member "pool-0001-member-01" has port 0, want 1 to 65535`},
+		{"certificate with barbican", []string{ServiceOctavia, ServiceBarbican}, func(f *octaviaplan.Frontend) { f.Listeners[1].Certificate = "crt-0001" }, ""},
+		{"certificate without barbican", []string{ServiceOctavia}, func(f *octaviaplan.Frontend) { f.Listeners[1].Certificate = "crt-0001" },
+			`persona "gardener": listener "lsn-0002" names certificate "crt-0001", but services does not list "barbican"`},
 		{"load balancer off the compute plan", []string{ServiceOctavia}, func(f *octaviaplan.Frontend) { f.LoadBalancers[0].Network = "net-0009" },
 			`persona "gardener": load balancer "lb-0001" sits on network "net-0009", which the compute plan does not create`},
 		{"member off the compute plan", []string{ServiceOctavia}, func(f *octaviaplan.Frontend) { f.Members[0].Server = "srv-0009" },

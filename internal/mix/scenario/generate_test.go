@@ -96,9 +96,10 @@ func gardenerBlock() Gardener {
 
 // profileOctavia is the octavia block every shipped profile carries: the
 // cloud's default provider, one load balancer per cluster with two listeners,
-// and a health monitor on every pool.
+// a health monitor on every pool, and TLS on half of the load balancers without
+// a read grant.
 func profileOctavia() GardenerOctavia {
-	return GardenerOctavia{LoadBalancers: 1, Listeners: 2, HealthMonitors: true}
+	return GardenerOctavia{LoadBalancers: 1, Listeners: 2, HealthMonitors: true, TLSShare: 0.5}
 }
 
 // marshal encodes v as the indented JSON mix generate writes.
@@ -899,6 +900,76 @@ func TestGenerateOneServerDropsGardener(t *testing.T) {
 	for _, ps := range p.Personas {
 		if ps.Name == "gardener" {
 			t.Errorf("personas = %+v, want no gardener persona", p.Personas)
+		}
+	}
+}
+
+// TestTLSLoadBalancers confirms the share is rounded up to whole load balancers,
+// at least one, and that the binary error of a product does not add one.
+func TestTLSLoadBalancers(t *testing.T) {
+	for _, tc := range []struct {
+		share float64
+		n     int
+		want  int
+	}{
+		{0.5, 1, 1}, {0.5, 2, 1}, {0.5, 3, 2}, {1, 3, 3}, {0.07, 100, 7}, {1e-12, 3, 1},
+	} {
+		if got := tlsLoadBalancers(tc.share, tc.n); got != tc.want {
+			t.Errorf("tlsLoadBalancers(%v, %d) = %d, want %d", tc.share, tc.n, got, tc.want)
+		}
+	}
+}
+
+// TestGenerateTLSDeterministic confirms the certificates go to the port-443
+// listeners of the first load balancers in plan order, that the plan carries the
+// service user, that a second call and the services in the other order choose the
+// same, and that without barbican the block's TLS keys leave no trace.
+func TestGenerateTLSDeterministic(t *testing.T) {
+	scenario := func(services ...string) Scenario {
+		s := smallScenario()
+		s.Services = services
+		s.Resources.Servers = 20
+		s.Personas.Gardener.Clusters = 3
+		s.Personas.Gardener.Octavia.LoadBalancers = 2
+		s.Personas.Gardener.Octavia.Listeners = 3
+		s.Personas.Gardener.Octavia.ServiceUser = "u-octavia"
+		return s
+	}
+	generate := func(s Scenario) *mixplan.Plan {
+		p, err := s.Generate(LaneScenarios{})
+		if err != nil {
+			t.Fatalf("Generate(): %v", err)
+		}
+		return p
+	}
+
+	p := generate(scenario("octavia", "barbican"))
+	f := gardenerOf(t, p).Octavia
+	if f.ServiceUser != "u-octavia" {
+		t.Errorf("service user = %q, want u-octavia", f.ServiceUser)
+	}
+	got := map[string]string{}
+	for _, l := range f.Listeners {
+		if l.Certificate != "" {
+			got[l.Certificate] = fmt.Sprintf("%s:%d", l.LoadBalancer, l.Port)
+		}
+	}
+	if want := map[string]string{"crt-0001": "lb-0001:443", "crt-0002": "lb-0002:443", "crt-0003": "lb-0003:443"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("certificates = %v, want %v", got, want)
+	}
+
+	if again := generate(scenario("octavia", "barbican")); !bytes.Equal(marshal(t, p), marshal(t, again)) {
+		t.Error("the same scenario and seed produced different plans")
+	}
+	swapped := generate(scenario("barbican", "octavia"))
+	if !reflect.DeepEqual(p.Personas, swapped.Personas) {
+		t.Error("the order of services changed the personas of the plan")
+	}
+
+	without := marshal(t, generate(scenario("octavia")))
+	for _, key := range []string{`"certificate"`, `"serviceUser"`} {
+		if bytes.Contains(without, []byte(key)) {
+			t.Errorf("the plan without barbican has a %s key", key)
 		}
 	}
 }

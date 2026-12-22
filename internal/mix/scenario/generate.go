@@ -120,7 +120,9 @@ func (s Scenario) gardenerNova(servers int) novascenario.Scenario {
 // lists octavia it also validates the octavia block: every cluster has at
 // least one load balancer, every load balancer 1 to maxGardenerListeners
 // listeners, and the persona's pools fit the NodePort range, one port each.
-// Without the opt-in the octavia block is never read, so it is not checked.
+// When services lists barbican too, tls_share is a share above 0 and every load
+// balancer has the listener on port 443 that terminates TLS. Without its opt-in
+// a key is never read, so it is not checked.
 func (s Scenario) gardenerCheck(servers int) error {
 	g := s.Personas.Gardener
 	if !novaplan.ValidPolicy(g.Policy) {
@@ -146,7 +148,24 @@ func (s Scenario) gardenerCheck(servers int) error {
 		return fmt.Errorf("personas.gardener.octavia: %d pools (clusters x loadbalancers x listeners) exceed the %d node ports %d-%d",
 			pools, nodePorts, firstNodePort, lastNodePort)
 	}
+	if !slices.Contains(s.Services, mixplan.ServiceBarbican) {
+		return nil
+	}
+	if math.IsNaN(o.TLSShare) || o.TLSShare <= 0 || o.TLSShare > 1 {
+		return fmt.Errorf("personas.gardener.octavia.tls_share must be above 0 and at most 1, got %v", o.TLSShare)
+	}
+	if o.Listeners < 2 {
+		return fmt.Errorf("personas.gardener.octavia.listeners must be at least 2 with opt-in service %q, whose TLS listener is the one on port %d, got %d",
+			mixplan.ServiceBarbican, secondListenerPort, o.Listeners)
+	}
 	return nil
+}
+
+// tlsLoadBalancers returns how many of n load balancers get a TLS listener:
+// share of them, rounded up, and at least one. The small tolerance keeps a
+// product such as 0.07*100, which is just above 7 in binary, at 7.
+func tlsLoadBalancers(share float64, n int) int {
+	return max(1, int(math.Ceil(share*float64(n)-1e-9)))
 }
 
 // product returns the product of factors, each at least 1, saturated at
@@ -194,6 +213,11 @@ func (s Scenario) gardenerShape(np *novaplan.Plan) {
 // on NodePort firstNodePort+n-1: every worker of a pool shares the port, as
 // every node of a Kubernetes cluster serves a Service's NodePort.
 //
+// When services lists barbican, the first tlsLoadBalancers load balancers in
+// that numbering terminate TLS on port 443: the listener there names the
+// certificate crt-%04d numbered i, and the frontend carries the block's
+// service_user. Without barbican neither is set, whatever the block says.
+//
 // It draws nothing, so the frontend is a pure function of np and the block,
 // and the plan stays byte-identical for the same scenario and seed. Every
 // collection is non-nil, so an empty one encodes as [], not null.
@@ -206,6 +230,11 @@ func (s Scenario) gardenerFrontend(np *novaplan.Plan) *octaviaplan.Frontend {
 		Pools:          []octaviaplan.Pool{},
 		Members:        []octaviaplan.ServerMember{},
 		HealthMonitors: []octaviaplan.HealthMonitor{},
+	}
+	tls := 0
+	if slices.Contains(s.Services, mixplan.ServiceBarbican) {
+		tls = tlsLoadBalancers(o.TLSShare, len(np.Networks)*o.LoadBalancers)
+		f.ServiceUser = o.ServiceUser
 	}
 	for k, network := range np.Networks {
 		var workers []string
@@ -222,7 +251,11 @@ func (s Scenario) gardenerFrontend(np *novaplan.Plan) *octaviaplan.Frontend {
 				n := (i-1)*o.Listeners + l + 1
 				listener := fmt.Sprintf("lsn-%04d", n)
 				pool := fmt.Sprintf("pool-%04d", n)
-				f.Listeners = append(f.Listeners, octaviaplan.Listener{Name: listener, LoadBalancer: lb, Port: listenerPort(l)})
+				port, certificate := listenerPort(l), ""
+				if port == secondListenerPort && i <= tls {
+					certificate = fmt.Sprintf("crt-%04d", i)
+				}
+				f.Listeners = append(f.Listeners, octaviaplan.Listener{Name: listener, LoadBalancer: lb, Port: port, Certificate: certificate})
 				f.Pools = append(f.Pools, octaviaplan.Pool{Name: pool, Listener: listener})
 				for w, worker := range workers {
 					f.Members = append(f.Members, octaviaplan.ServerMember{

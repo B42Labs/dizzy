@@ -188,11 +188,13 @@ personas:
       loadbalancers: 2
       listeners: 3
       health_monitors: true
+      tls_share: 0.25
+      service_user: u-octavia
 `))
 	if err != nil {
 		t.Fatalf("Parse: %v", err)
 	}
-	want := GardenerOctavia{Provider: "ovn", LoadBalancers: 2, Listeners: 3, HealthMonitors: true}
+	want := GardenerOctavia{Provider: "ovn", LoadBalancers: 2, Listeners: 3, HealthMonitors: true, TLSShare: 0.25, ServiceUser: "u-octavia"}
 	if s.Personas.Gardener.Octavia != want {
 		t.Errorf("personas.gardener.octavia = %+v, want %+v", s.Personas.Gardener.Octavia, want)
 	}
@@ -548,7 +550,7 @@ func TestValidateGardenerOctavia(t *testing.T) {
 			s.Personas.Gardener.Octavia.LoadBalancers = 0
 			s.Personas.Gardener.Octavia.Listeners = 99
 		}, ""},
-		{"block not read for another service", []string{"barbican"}, func(s *Scenario) {
+		{"block not read for another service", []string{"designate"}, func(s *Scenario) {
 			s.Personas.Gardener.Share = 0
 			s.Personas.Gardener.Octavia.LoadBalancers = 0
 			s.Personas.Gardener.Octavia.Listeners = 99
@@ -568,6 +570,91 @@ func TestValidateGardenerOctavia(t *testing.T) {
 				t.Errorf("Validate() = %v, want %q", err, tc.want)
 			}
 		})
+	}
+}
+
+// tlsScenario returns the small fixture with octavia and barbican opted in.
+func tlsScenario() Scenario {
+	s := smallScenario()
+	s.Services = []string{"octavia", "barbican"}
+	return s
+}
+
+// TestValidateServicesPair confirms barbican needs octavia in services, in
+// either order, and that this is checked before the gardener persona's share.
+func TestValidateServicesPair(t *testing.T) {
+	alone := `opt-in service "barbican" gives the gardener persona's load balancers TLS listeners and needs opt-in service "octavia", which services does not list`
+	for _, tc := range []struct {
+		name     string
+		services []string
+		share    float64
+		want     string
+	}{
+		{"both", []string{"octavia", "barbican"}, 0.3, ""},
+		{"both reversed", []string{"barbican", "octavia"}, 0.3, ""},
+		{"octavia alone", []string{"octavia"}, 0.3, ""},
+		{"barbican alone", []string{"barbican"}, 0.3, alone},
+		{"barbican alone without a gardener share", []string{"barbican"}, 0, alone},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := smallScenario()
+			s.Services, s.Personas.Gardener.Share = tc.services, tc.share
+			err := s.Validate()
+			if (tc.want == "" && err != nil) || (tc.want != "" && (err == nil || err.Error() != tc.want)) {
+				t.Errorf("Validate() = %v, want %q", err, tc.want)
+			}
+		})
+	}
+}
+
+// TestValidateTLSShare confirms tls_share must be above 0 and at most 1 with
+// barbican in services, and is not read without it.
+func TestValidateTLSShare(t *testing.T) {
+	for _, tc := range []struct {
+		share float64
+		want  string
+	}{
+		{0.01, ""},
+		{1, ""},
+		{0, "personas.gardener.octavia.tls_share must be above 0 and at most 1, got 0"},
+		{-0.1, "personas.gardener.octavia.tls_share must be above 0 and at most 1, got -0.1"},
+		{1.1, "personas.gardener.octavia.tls_share must be above 0 and at most 1, got 1.1"},
+		{math.NaN(), "personas.gardener.octavia.tls_share must be above 0 and at most 1, got NaN"},
+	} {
+		t.Run(fmt.Sprint(tc.share), func(t *testing.T) {
+			s := tlsScenario()
+			s.Personas.Gardener.Octavia.TLSShare = tc.share
+			err := s.Validate()
+			if (tc.want == "" && err != nil) || (tc.want != "" && (err == nil || err.Error() != tc.want)) {
+				t.Errorf("Validate() = %v, want %q", err, tc.want)
+			}
+			s.Services = []string{"octavia"}
+			if err := s.Validate(); err != nil {
+				t.Errorf("Validate() without barbican = %v, want nil", err)
+			}
+		})
+	}
+}
+
+// TestValidateTLSListeners confirms barbican needs a second listener per load
+// balancer, the one on port 443, while octavia alone does not.
+func TestValidateTLSListeners(t *testing.T) {
+	const oneListener = `personas.gardener.octavia.listeners must be at least 2 with opt-in service "barbican", whose TLS listener is the one on port 443, got 1`
+	for _, tc := range []struct {
+		listeners int
+		services  []string
+		want      string
+	}{
+		{1, []string{"octavia", "barbican"}, oneListener},
+		{2, []string{"octavia", "barbican"}, ""},
+		{1, []string{"octavia"}, ""},
+	} {
+		s := tlsScenario()
+		s.Services, s.Personas.Gardener.Octavia.Listeners = tc.services, tc.listeners
+		err := s.Validate()
+		if (tc.want == "" && err != nil) || (tc.want != "" && (err == nil || err.Error() != tc.want)) {
+			t.Errorf("Validate() with %d listener(s) and services %v = %v, want %q", tc.listeners, tc.services, err, tc.want)
+		}
 	}
 }
 
@@ -615,6 +702,9 @@ func TestSet(t *testing.T) {
 		{"personas.gardener.octavia.listeners", " 4 ", func(s Scenario) bool { return s.Personas.Gardener.Octavia.Listeners == 4 }},
 		{"personas.gardener.octavia.health_monitors", "false", func(s Scenario) bool { return !s.Personas.Gardener.Octavia.HealthMonitors }},
 		{"personas.gardener.octavia.health_monitors", "true", func(s Scenario) bool { return s.Personas.Gardener.Octavia.HealthMonitors }},
+		{"personas.gardener.octavia.tls_share", "0.25", func(s Scenario) bool { return s.Personas.Gardener.Octavia.TLSShare == 0.25 }},
+		{"personas.gardener.octavia.service_user", "u-octavia", func(s Scenario) bool { return s.Personas.Gardener.Octavia.ServiceUser == "u-octavia" }},
+		{"personas.gardener.octavia.service_user", "", func(s Scenario) bool { return s.Personas.Gardener.Octavia.ServiceUser == "" }},
 		{"personas.legacy.share", "0.3", func(s Scenario) bool { return s.Personas.Legacy.Share == 0.3 }},
 		{"personas.legacy.cloud", "tenant-legacy", func(s Scenario) bool { return s.Personas.Legacy.Cloud == "tenant-legacy" }},
 		{"personas.legacy.networks", "2", func(s Scenario) bool { return s.Personas.Legacy.Networks == 2 }},
@@ -714,6 +804,7 @@ func TestSetErrors(t *testing.T) {
 		{"personas.gardener.octavia.loadbalancers", "one", `override personas.gardener.octavia.loadbalancers: "one" is not an integer`},
 		{"personas.gardener.octavia.listeners", "x", `override personas.gardener.octavia.listeners: "x" is not an integer`},
 		{"personas.gardener.octavia.health_monitors", "maybe", `override personas.gardener.octavia.health_monitors: "maybe" is not a boolean`},
+		{"personas.gardener.octavia.tls_share", "x", `override personas.gardener.octavia.tls_share: "x" is not a number`},
 		{"personas.legacy.cold_migration", "", `override personas.legacy.cold_migration: "" is not a boolean`},
 		{"personas.legacy.cold_migration", "maybe", `override personas.legacy.cold_migration: "maybe" is not a boolean`},
 		{"lanes.cinder.enabled", "maybe", `override lanes.cinder.enabled: "maybe" is not a boolean`},
@@ -741,6 +832,7 @@ func FuzzParse(f *testing.F) {
 	f.Add([]byte("name: x\nresources: { servers: 2 }\npersonas:\n  legacy: { share: 1, networks: 1, cold_migration: false }\n"))
 	f.Add([]byte("name: x\nresources: { servers: 3 }\npersonas:\n  gardener: { share: 1, clusters: 2, policy: anti-affinity, volume_gib: { min: 1, max: 1 } }\n"))
 	f.Add([]byte("name: x\nservices: [octavia]\nresources: { servers: 3 }\npersonas:\n  gardener: { share: 1, clusters: 2, policy: anti-affinity, volume_gib: { min: 1, max: 1 }, octavia: { loadbalancers: 9223372036854775807, listeners: 10 } }\n"))
+	f.Add([]byte("name: x\nservices: [barbican, octavia]\nresources: { servers: 3 }\npersonas:\n  gardener: { share: 1, clusters: 2, policy: anti-affinity, volume_gib: { min: 1, max: 1 }, octavia: { loadbalancers: 1, listeners: 2, tls_share: .nan } }\n"))
 	f.Add([]byte("name: x\nlanes:\n  cinder: { enabled: true, profile: small, scenario: c.yaml }\n  keystone: { enabled: true, profile: small, privilege: root }\n"))
 	f.Fuzz(func(t *testing.T, data []byte) {
 		s, err := Parse(data)
