@@ -186,8 +186,9 @@ func writeChaosTable(w io.Writer, c *ChaosStats) error {
 	b.WriteString("\nChurn summary\n")
 	fmt.Fprintf(&b, "  creates:    %d\n", c.Creates)
 	fmt.Fprintf(&b, "  deletes:    %d\n", c.Deletes)
-	// Only a churn run that mutated (a Cinder soak with extends) shows this row,
-	// so a Neutron churn report's output stays byte-identical.
+	// Only a churn run that mutated or queried (a Cinder soak with extends, a
+	// Placement soak) shows this row, so a Neutron churn report's output stays
+	// byte-identical.
 	if c.Mutates > 0 {
 		fmt.Fprintf(&b, "  mutates:    %d\n", c.Mutates)
 	}
