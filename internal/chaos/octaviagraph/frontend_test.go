@@ -1,15 +1,25 @@
 package octaviagraph
 
 import (
+	"bytes"
 	"context"
+	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	"software.sslmate.com/src/go-pkcs12"
+
+	"github.com/B42Labs/dizzy/internal/barbican"
+	barbicanplan "github.com/B42Labs/dizzy/internal/barbican/plan"
 	"github.com/B42Labs/dizzy/internal/chaos"
 	"github.com/B42Labs/dizzy/internal/nova"
 	"github.com/B42Labs/dizzy/internal/octavia"
@@ -54,7 +64,14 @@ func smallRoll() map[string]string {
 
 func mustBuildFrontend(t *testing.T, f *plan.Frontend, c FrontendOctavia) []chaos.Node {
 	t.Helper()
-	nodes, err := BuildFrontend(f, c, smallRoll(), time.Minute)
+	return mustBuildTLSFrontend(t, f, c, nil)
+}
+
+// mustBuildTLSFrontend is mustBuildFrontend with a store for the certificates of
+// the frontend's TLS listeners.
+func mustBuildTLSFrontend(t *testing.T, f *plan.Frontend, c FrontendOctavia, certs CertificateStore) []chaos.Node {
+	t.Helper()
+	nodes, err := BuildFrontend(f, c, certs, smallRoll(), time.Minute)
 	if err != nil {
 		t.Fatalf("BuildFrontend: %v", err)
 	}
@@ -184,7 +201,7 @@ func TestBuildFrontendRejects(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			nodes, err := BuildFrontend(tc.f, recordingFrontend{&recordingOctavia{}}, tc.roll, time.Minute)
+			nodes, err := BuildFrontend(tc.f, recordingFrontend{&recordingOctavia{}}, nil, tc.roll, time.Minute)
 			if err == nil {
 				t.Fatalf("BuildFrontend = %d nodes, want an error", len(nodes))
 			}
@@ -202,14 +219,15 @@ func TestBuildFrontendRejects(t *testing.T) {
 }
 
 // TestBuildFrontendEmpty confirms a nil frontend and one without any object
-// yield no node and no error, whatever roll holds.
+// yield no node and no error, whatever roll holds and without a certificate
+// store.
 func TestBuildFrontendEmpty(t *testing.T) {
 	for name, f := range map[string]*plan.Frontend{
 		"nil":   nil,
 		"zero":  {},
 		"empty": {LoadBalancers: []plan.LoadBalancer{}, Listeners: []plan.Listener{}, Pools: []plan.Pool{}, Members: []plan.ServerMember{}, HealthMonitors: []plan.HealthMonitor{}},
 	} {
-		nodes, err := BuildFrontend(f, recordingFrontend{&recordingOctavia{}}, nil, time.Minute)
+		nodes, err := BuildFrontend(f, recordingFrontend{&recordingOctavia{}}, nil, nil, time.Minute)
 		if err != nil || nodes != nil {
 			t.Errorf("%s: BuildFrontend = (%d nodes, %v), want (nil, nil)", name, len(nodes), err)
 		}
@@ -369,7 +387,14 @@ func frontendConfig() chaos.Config {
 // to the persona's graph.
 func runFrontend(t *testing.T, f *fakeOctavia) *chaos.Result {
 	t.Helper()
-	nodes := append(clusterNodes(f), mustBuildFrontend(t, smallFrontend(), f)...)
+	return runTLSFrontend(t, f, smallFrontend(), nil)
+}
+
+// runTLSFrontend is runFrontend over the nodes of fr, whose certificates go to
+// certs.
+func runTLSFrontend(t *testing.T, f *fakeOctavia, fr *plan.Frontend, certs CertificateStore) *chaos.Result {
+	t.Helper()
+	nodes := append(clusterNodes(f), mustBuildTLSFrontend(t, fr, f, certs)...)
 	r, err := chaos.Run(context.Background(), nodes, 7, frontendConfig(), newFakeClock())
 	if err != nil {
 		t.Fatalf("Run: %v", err)
@@ -614,5 +639,495 @@ func TestRunFrontendDeterministicSchedule(t *testing.T) {
 	}
 	if !reflect.DeepEqual(r1.Decisions, r2.Decisions) {
 		t.Errorf("decision schedules differ for the same seed and config: %d vs %d decisions", len(r1.Decisions), len(r2.Decisions))
+	}
+}
+
+// tlsFrontend is the small frontend whose listener on port 443 terminates TLS
+// with the certificate crt-0001.
+func tlsFrontend() *plan.Frontend {
+	f := smallFrontend()
+	f.Listeners[1].Certificate = "crt-0001"
+	return f
+}
+
+// fakeStore is a CertificateStore that records every call as one line and the
+// bundle of every store, and answers a method with the next error errs holds for
+// it. A stored secret's id is "id-<logical>". It is safe for concurrent use by
+// the engine's operation tasks.
+type fakeStore struct {
+	mu      sync.Mutex
+	errs    map[string][]error
+	calls   []string
+	bundles [][]byte
+}
+
+// call records one call and returns the next error configured for method.
+func (s *fakeStore) call(method, format string, args ...any) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.calls = append(s.calls, method+" "+fmt.Sprintf(format, args...))
+	if errs := s.errs[method]; len(errs) > 0 {
+		s.errs[method] = errs[1:]
+		return errs[0]
+	}
+	return nil
+}
+
+func (s *fakeStore) StoreCertificate(_ context.Context, logical string, bundle []byte) (resource.Resource, error) {
+	s.mu.Lock()
+	s.bundles = append(s.bundles, bundle)
+	s.mu.Unlock()
+	if err := s.call("StoreCertificate", "%s", logical); err != nil {
+		return resource.Resource{}, err
+	}
+	return created(barbican.KindSecret, logical), nil
+}
+
+func (s *fakeStore) StampSecret(_ context.Context, r resource.Resource) error {
+	return s.call("StampSecret", "%s", r.ID)
+}
+
+func (s *fakeStore) SetACL(_ context.Context, a barbicanplan.ACL, secret resource.Resource) (resource.Resource, error) {
+	err := s.call("SetACL", "%s on %s (%s) users=%v", a.Name, a.Secret, secret.ID, a.Users)
+	return resource.Resource{}, err
+}
+
+func (s *fakeStore) SecretRef(id string) string { return "https://kv/v1/secrets/" + id }
+
+func (s *fakeStore) Delete(_ context.Context, r resource.Resource) error {
+	return s.call("Delete", "%s", r.ID)
+}
+
+// captureLog sends the process-wide default logger, at debug level, to the
+// returned buffer until the test ends. A test that calls it must not run in
+// parallel.
+func captureLog(t *testing.T) *bytes.Buffer {
+	t.Helper()
+	var logs bytes.Buffer
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug})))
+	t.Cleanup(func() { slog.SetDefault(prev) })
+	return &logs
+}
+
+// TestBuildFrontendTLSShape confirms a TLS listener adds one certificate node
+// between the load balancer and the listener nodes, pinned, without a gate and
+// parented on the load balancer, and that the listener has it as its second
+// parent while every other node stays as without TLS.
+func TestBuildFrontendTLSShape(t *testing.T) {
+	plain := mustBuildFrontend(t, smallFrontend(), recordingFrontend{&recordingOctavia{}})
+	nodes := mustBuildTLSFrontend(t, tlsFrontend(), recordingFrontend{&recordingOctavia{}}, &fakeStore{})
+	if len(nodes) != len(plain)+1 {
+		t.Fatalf("BuildFrontend returned %d nodes, want the %d without TLS and one certificate", len(nodes), len(plain))
+	}
+
+	crt := nodes[1]
+	if crt.Key != "crt-0001" || crt.Kind != barbican.KindSecret || !slices.Equal(crt.Parents, []string{"lb-0001"}) {
+		t.Errorf("node 1 = {%s %s %v}, want {crt-0001 secret [lb-0001]}", crt.Key, crt.Kind, crt.Parents)
+	}
+	if !crt.Pinned || crt.Roll != "" || crt.Gate != nil || crt.Mutate != nil {
+		t.Errorf("certificate node pinned=%t roll=%q gate=%v mutate=%t, want pinned and nothing else", crt.Pinned, crt.Roll, crt.Gate, crt.Mutate != nil)
+	}
+	if crt.Create == nil || crt.Delete == nil {
+		t.Error("the certificate node lacks a Create or Delete")
+	}
+
+	for i, nd := range slices.Delete(slices.Clone(nodes), 1, 2) {
+		want := plain[i]
+		parents := want.Parents
+		if nd.Key == "lsn-0002" {
+			parents = []string{"lb-0001", "crt-0001"}
+		}
+		if nd.Key != want.Key || nd.Kind != want.Kind || !slices.Equal(nd.Parents, parents) || nd.Pinned != want.Pinned || nd.Roll != want.Roll {
+			t.Errorf("node = {%s %s %v pinned=%t roll=%q}, want {%s %s %v pinned=%t roll=%q}",
+				nd.Key, nd.Kind, nd.Parents, nd.Pinned, nd.Roll, want.Key, want.Kind, parents, want.Pinned, want.Roll)
+		}
+		if nd.Gate != nodes[0].Gate {
+			t.Errorf("%s node %s is not on the gate of load balancer lb-0001", nd.Kind, nd.Key)
+		}
+	}
+}
+
+// TestBuildFrontendNilStore confirms a certificate without a store to put it in
+// is refused. TestBuildFrontendEmpty covers a nil and an empty frontend, which
+// need no store.
+func TestBuildFrontendNilStore(t *testing.T) {
+	nodes, err := BuildFrontend(tlsFrontend(), recordingFrontend{&recordingOctavia{}}, nil, smallRoll(), time.Minute)
+	if want := `listener "lsn-0002" names certificate "crt-0001", but no certificate store is bound`; err == nil || err.Error() != want {
+		t.Errorf("BuildFrontend = %v, want %q", err, want)
+	}
+	if nodes != nil {
+		t.Errorf("BuildFrontend returned %d nodes with its error, want none", len(nodes))
+	}
+}
+
+// TestCertificateCreate confirms the certificate create of an amphora load
+// balancer stores a bundle for the certificate's host name, stamps the secret
+// and grants read access to the service user alone, or to nobody without one,
+// and that the listener is then created with the reference of the stored secret
+// and an HTTP pool behind it.
+func TestCertificateCreate(t *testing.T) {
+	for name, tc := range map[string]struct {
+		serviceUser string
+		want        []string
+	}{
+		"without a service user": {"", []string{"StoreCertificate crt-0001", "StampSecret id-crt-0001"}},
+		"with a service user": {"u-octavia", []string{
+			"StoreCertificate crt-0001", "StampSecret id-crt-0001", "SetACL crt-0001 on crt-0001 (id-crt-0001) users=[u-octavia]",
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			fr := tlsFrontend()
+			fr.ServiceUser = tc.serviceUser
+			f, store := &recordingOctavia{provider: "amphora"}, &fakeStore{}
+			nodes := mustBuildTLSFrontend(t, fr, recordingFrontend{f}, store)
+			ids := frontendIDs(fr)
+
+			if _, err := node(t, nodes, "lb-0001").Create(context.Background(), ids); err != nil {
+				t.Fatalf("load balancer create: %v", err)
+			}
+			res, err := node(t, nodes, "crt-0001").Create(context.Background(), ids)
+			if err != nil {
+				t.Fatalf("certificate create: %v", err)
+			}
+			if want := created(barbican.KindSecret, "crt-0001"); res != want {
+				t.Errorf("certificate create = %+v, want %+v", res, want)
+			}
+			if !slices.Equal(store.calls, tc.want) {
+				t.Errorf("store calls = %q, want %q", store.calls, tc.want)
+			}
+			_, cert, err := pkcs12.Decode(store.bundles[0], "")
+			if err != nil {
+				t.Fatalf("decoding the stored bundle: %v", err)
+			}
+			if want := "crt-0001.lb-0001.dizzy.invalid"; cert.Subject.CommonName != want {
+				t.Errorf("certificate is for %q, want %q", cert.Subject.CommonName, want)
+			}
+
+			f.calls = nil
+			ids["crt-0001"] = res.ID
+			for _, key := range []string{"lsn-0002", "pool-0002"} {
+				if _, err := node(t, nodes, key).Create(context.Background(), ids); err != nil {
+					t.Fatalf("%s create: %v", key, err)
+				}
+			}
+			f.wantCalls(t,
+				"CreateTLSListener lsn-0002 lb=id-lb-0001 certificate=https://kv/v1/secrets/id-crt-0001",
+				"WaitForActive id-lb-0001 tls_listener",
+				"CreateHTTPPool pool-0002 lb=id-lb-0001 listener=id-lsn-0002 algorithm=ROUND_ROBIN",
+				"WaitForActive id-lb-0001 pool")
+		})
+	}
+}
+
+// TestCertificateCreateRetries confirms a transient failure of each call is
+// retried on its own, with the same bundle: the certificate is created once.
+func TestCertificateCreateRetries(t *testing.T) {
+	fr := tlsFrontend()
+	fr.ServiceUser = "u-octavia"
+	store := &fakeStore{errs: map[string][]error{
+		"StoreCertificate": {httpErr(503)}, "StampSecret": {httpErr(503)}, "SetACL": {httpErr(503)},
+	}}
+	nodes := mustBuildTLSFrontend(t, fr, recordingFrontend{&recordingOctavia{provider: "amphora"}}, store)
+	if _, err := node(t, nodes, "lb-0001").Create(context.Background(), frontendIDs(fr)); err != nil {
+		t.Fatalf("load balancer create: %v", err)
+	}
+	if _, err := node(t, nodes, "crt-0001").Create(context.Background(), frontendIDs(fr)); err != nil {
+		t.Fatalf("certificate create: %v", err)
+	}
+	acl := "SetACL crt-0001 on crt-0001 (id-crt-0001) users=[u-octavia]"
+	want := []string{"StoreCertificate crt-0001", "StoreCertificate crt-0001", "StampSecret id-crt-0001", "StampSecret id-crt-0001", acl, acl}
+	if !slices.Equal(store.calls, want) {
+		t.Errorf("store calls = %q, want %q", store.calls, want)
+	}
+	if len(store.bundles) != 2 || !bytes.Equal(store.bundles[0], store.bundles[1]) {
+		t.Errorf("the retried store sent another bundle, want the same one")
+	}
+}
+
+// TestCertificateCreateWithoutBinding confirms a certificate whose load balancer
+// has no provider bound is refused before anything is stored.
+func TestCertificateCreateWithoutBinding(t *testing.T) {
+	store := &fakeStore{}
+	nodes := mustBuildTLSFrontend(t, tlsFrontend(), recordingFrontend{&recordingOctavia{}}, store)
+	res, err := node(t, nodes, "crt-0001").Create(context.Background(), frontendIDs(tlsFrontend()))
+	if want := `no provider bound for load balancer "lb-0001"`; err == nil || err.Error() != want {
+		t.Errorf("certificate create without binding = %v, want %q", err, want)
+	}
+	if res != (resource.Resource{}) || len(store.calls) != 0 {
+		t.Errorf("certificate create without binding = %+v after the calls %q, want nothing stored", res, store.calls)
+	}
+}
+
+// TestCertificateDelete confirms the certificate delete counts a secret that is
+// already gone as deleted and returns any other error.
+func TestCertificateDelete(t *testing.T) {
+	refused := httpErr(403)
+	for name, tc := range map[string]struct{ err, want error }{
+		"deleted":      {nil, nil},
+		"already gone": {httpErr(404), nil},
+		"refused":      {refused, refused},
+	} {
+		t.Run(name, func(t *testing.T) {
+			store := &fakeStore{errs: map[string][]error{"Delete": {tc.err}}}
+			nodes := mustBuildTLSFrontend(t, tlsFrontend(), recordingFrontend{&recordingOctavia{}}, store)
+			err := node(t, nodes, "crt-0001").Delete(context.Background(), nil, created(barbican.KindSecret, "crt-0001"))
+			if !errors.Is(err, tc.want) {
+				t.Errorf("certificate delete = %v, want %v", err, tc.want)
+			}
+			if want := []string{"Delete id-crt-0001"}; !slices.Equal(store.calls, want) {
+				t.Errorf("store calls = %q, want %q", store.calls, want)
+			}
+		})
+	}
+}
+
+// TestTLSListenerWaitLabel confirms the wait after the create of a TLS listener
+// records under tls_listener and that of a TCP listener under listener, and
+// that a TLS listener whose wait fails comes back with the error.
+func TestTLSListenerWaitLabel(t *testing.T) {
+	fr := tlsFrontend()
+	provisioning := fmt.Errorf("%w: load balancer reached ERROR", octavia.ErrProvisioning)
+	for _, tc := range []struct {
+		key, label string
+		err        error
+	}{
+		{"lsn-0001", "listener", nil},
+		{"lsn-0002", "tls_listener", nil},
+		{"lsn-0002", "tls_listener", provisioning},
+	} {
+		f := &recordingOctavia{waitErrs: []error{tc.err}}
+		nodes := mustBuildTLSFrontend(t, fr, recordingFrontend{f}, &fakeStore{})
+		res, err := node(t, nodes, tc.key).Create(context.Background(), frontendIDs(fr))
+		if !errors.Is(err, tc.err) {
+			t.Errorf("%s create = %v, want %v", tc.key, err, tc.err)
+		}
+		if want := created(octavia.KindListener, tc.key); res != want {
+			t.Errorf("%s create = %+v, want %+v", tc.key, res, want)
+		}
+		if last, want := f.calls[len(f.calls)-1], "WaitForActive id-lb-0001 "+tc.label; last != want {
+			t.Errorf("%s: last call = %q, want %q", tc.key, last, want)
+		}
+	}
+}
+
+// failedOps counts the failed operations of r.
+func failedOps(r *chaos.Result) int {
+	n := 0
+	for _, b := range r.Buckets {
+		n += b.Stats.Failed
+	}
+	return n
+}
+
+// secretsOf lists the logical names of the secrets r left in place.
+func secretsOf(r *chaos.Result) []string {
+	var out []string
+	for _, res := range r.Created {
+		if res.Kind == barbican.KindSecret {
+			out = append(out, res.Logical)
+		}
+	}
+	return out
+}
+
+// checkPlainSideOnly fails the test unless the fake created the listener on
+// port 80 with its pool and health monitor, members of that pool alone, and
+// nothing for port 443, and unless every worker was replaced several times.
+func checkPlainSideOnly(t *testing.T, f *fakeOctavia, r *chaos.Result) {
+	t.Helper()
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	checkViolations(t, f)
+	kept := map[resource.Kind][]string{}
+	for _, o := range f.objects {
+		switch o.kind {
+		case octavia.KindListener, octavia.KindPool, octavia.KindHealthMonitor:
+			kept[o.kind] = append(kept[o.kind], o.logical)
+		}
+	}
+	want := map[resource.Kind][]string{
+		octavia.KindListener: {"lsn-0001"}, octavia.KindPool: {"pool-0001"}, octavia.KindHealthMonitor: {"hm-0001"},
+	}
+	if !reflect.DeepEqual(kept, want) {
+		t.Errorf("frontend objects created = %v, want %v", kept, want)
+	}
+	if len(f.memberCreates) == 0 {
+		t.Error("no member was created, want the members of pool-0001")
+	}
+	for _, mc := range f.memberCreates {
+		if !strings.HasPrefix(mc.member, "pool-0001-") {
+			t.Errorf("member %s was created, want members of pool-0001 only", mc.member)
+		}
+	}
+	if len(f.tlsRefs) != 0 {
+		t.Errorf("TLS listeners created = %v, want none", f.tlsRefs)
+	}
+	rolls := map[string]int{}
+	for _, line := range f.serverLog {
+		if srv, ok := strings.CutPrefix(line, "delete "); ok {
+			rolls[srv]++
+		}
+	}
+	for _, srv := range []string{"srv-0001", "srv-0002"} {
+		if rolls[srv] < 2 {
+			t.Errorf("%s was replaced %d times, want several", srv, rolls[srv])
+		}
+	}
+	if got := decided(r, "delete", barbican.KindSecret); got != 0 {
+		t.Errorf("%d secret deletes were decided, want none: the certificate is pinned", got)
+	}
+}
+
+// TestRunFrontendTLS confirms a churn over a frontend with a TLS listener stores
+// one certificate, creates the listener with its reference, records no failure,
+// and leaves the secret in the created list, where the teardown finds it.
+func TestRunFrontendTLS(t *testing.T) {
+	f, store := newFakeOctavia(), &fakeStore{}
+	f.delay = 100 * time.Microsecond // widen the windows a misordered call would hit
+	r := runTLSFrontend(t, f, tlsFrontend(), store)
+	if failed := failedOutcomes(r); len(failed) != 0 {
+		t.Errorf("failed outcomes = %v, want none", failed)
+	}
+	if want := []string{"StoreCertificate crt-0001", "StampSecret id-crt-0001"}; !slices.Equal(store.calls, want) {
+		t.Errorf("store calls = %q, want %q", store.calls, want)
+	}
+	if got := secretsOf(r); !slices.Equal(got, []string{"crt-0001"}) {
+		t.Errorf("secrets left in place = %v, want [crt-0001]", got)
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	checkViolations(t, f)
+	if want := map[string]string{"lsn-0002": "https://kv/v1/secrets/id-crt-0001"}; !reflect.DeepEqual(f.tlsRefs, want) {
+		t.Errorf("TLS listeners created = %v, want %v", f.tlsRefs, want)
+	}
+}
+
+// TestRunFrontendCertificateIdentityFails confirms a certificate whose stamp or
+// read grant fails counts as one failed operation and stays in the created list,
+// and that its listener, pool, members and health monitor are never created
+// while the rest of the frontend is.
+func TestRunFrontendCertificateIdentityFails(t *testing.T) {
+	for _, method := range []string{"StampSecret", "SetACL"} {
+		t.Run(method, func(t *testing.T) {
+			fr := tlsFrontend()
+			fr.ServiceUser = "u-octavia"
+			f, store := newFakeOctavia(), &fakeStore{errs: map[string][]error{method: {httpErr(403)}}}
+			r := runTLSFrontend(t, f, fr, store)
+			if got := failedOps(r); got != 1 {
+				t.Errorf("%d failed operations, want the certificate alone: %v", got, failedOutcomes(r))
+			}
+			if got := secretsOf(r); !slices.Equal(got, []string{"crt-0001"}) {
+				t.Errorf("secrets left in place = %v, want [crt-0001]", got)
+			}
+			checkPlainSideOnly(t, f, r)
+		})
+	}
+}
+
+// TestRunFrontendCertificateStoreFails confirms a certificate that cannot be
+// stored returns no resource with its error and counts as one failed operation,
+// while the listener on port 80 is created and the workers keep rolling.
+func TestRunFrontendCertificateStoreFails(t *testing.T) {
+	refused := httpErr(403)
+	store := &fakeStore{errs: map[string][]error{"StoreCertificate": {refused, refused}}}
+
+	nodes := mustBuildTLSFrontend(t, tlsFrontend(), recordingFrontend{&recordingOctavia{provider: "amphora"}}, store)
+	if _, err := node(t, nodes, "lb-0001").Create(context.Background(), frontendIDs(tlsFrontend())); err != nil {
+		t.Fatalf("load balancer create: %v", err)
+	}
+	res, err := node(t, nodes, "crt-0001").Create(context.Background(), frontendIDs(tlsFrontend()))
+	if !errors.Is(err, refused) || res != (resource.Resource{}) {
+		t.Errorf("certificate create = %+v, %v, want the zero resource and %v", res, err, refused)
+	}
+
+	f := newFakeOctavia()
+	r := runTLSFrontend(t, f, tlsFrontend(), store)
+	if got := failedOps(r); got != 1 {
+		t.Errorf("%d failed operations, want the certificate alone: %v", got, failedOutcomes(r))
+	}
+	if got := secretsOf(r); len(got) != 0 {
+		t.Errorf("secrets left in place = %v, want none", got)
+	}
+	if want := []string{"StoreCertificate crt-0001", "StoreCertificate crt-0001"}; !slices.Equal(store.calls, want) {
+		t.Errorf("store calls = %q, want one store by the node and one by the run", store.calls)
+	}
+	checkPlainSideOnly(t, f, r)
+}
+
+// TestRunFrontendOVNSkipsTLS confirms that on a load balancer Octavia reports
+// the ovn provider for, whether the plan asked for ovn or for the cloud's
+// default, the churn stores no secret, creates the TCP side alone, records no
+// failure, keeps rolling the workers, and logs the skipped listener once.
+func TestRunFrontendOVNSkipsTLS(t *testing.T) {
+	for name, provider := range map[string]string{"the cloud's default": "", "explicit": "ovn"} {
+		t.Run(name, func(t *testing.T) {
+			logs := captureLog(t)
+			fr := tlsFrontend()
+			fr.Provider, fr.ServiceUser = provider, "u-octavia"
+			f, store := newFakeOctavia(), &fakeStore{}
+			f.provider = "ovn"
+			r := runTLSFrontend(t, f, fr, store)
+
+			if !slices.Equal(f.lbProviders, []string{provider}) {
+				t.Fatalf("load balancer creates asked for %q, want %q once", f.lbProviders, provider)
+			}
+			if len(store.calls) != 0 {
+				t.Errorf("store calls = %q, want none", store.calls)
+			}
+			if failed := failedOutcomes(r); failedOps(r) != 0 || len(failed) != 0 {
+				t.Errorf("%d failed operations %v, want none", failedOps(r), failed)
+			}
+			if got := secretsOf(r); len(got) != 0 {
+				t.Errorf("secrets left in place = %v, want none", got)
+			}
+			checkPlainSideOnly(t, f, r)
+
+			const warning = `level=WARN msg="TLS listener skipped: the load balancer's provider does not terminate TLS" loadbalancer=lb-0001 listener=lsn-0002 provider=ovn`
+			if got := strings.Count(logs.String(), "TLS listener skipped"); got != 1 || !strings.Contains(logs.String(), warning) {
+				t.Errorf("the log has %d skip warnings, want one %s", got, warning)
+			}
+		})
+	}
+}
+
+// TestRunFrontendLeaksNoKeyMaterial confirms neither the log at debug level, nor
+// the frontend plan, nor the result a run record is built from holds a stored
+// bundle or a private key, both when the certificate is created and when its
+// stamp fails and the error is logged.
+func TestRunFrontendLeaksNoKeyMaterial(t *testing.T) {
+	for name, errs := range map[string]map[string][]error{
+		"created":      nil,
+		"stamp failed": {"StampSecret": {httpErr(403)}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			logs := captureLog(t)
+			fr, store := tlsFrontend(), &fakeStore{errs: errs}
+			r := runTLSFrontend(t, newFakeOctavia(), fr, store)
+			if len(store.bundles) != 1 || !strings.Contains(logs.String(), "crt-0001") {
+				t.Fatalf("%d bundles stored and a log of %d bytes, want one bundle and a log that names it", len(store.bundles), logs.Len())
+			}
+			planJSON, err := json.Marshal(fr)
+			if err != nil {
+				t.Fatalf("encoding the frontend: %v", err)
+			}
+			resultJSON, err := json.Marshal(r)
+			if err != nil {
+				t.Fatalf("encoding the result: %v", err)
+			}
+			for where, out := range map[string]string{"log": logs.String(), "plan": string(planJSON), "result": string(resultJSON)} {
+				for what, secret := range map[string]string{
+					"a private key":      "PRIVATE KEY",
+					"the bundle":         string(store.bundles[0]),
+					"the quoted bundle":  strings.Trim(strconv.Quote(string(store.bundles[0])), `"`),
+					"the base64 payload": base64.StdEncoding.EncodeToString(store.bundles[0]),
+					"the printed bytes":  fmt.Sprintf("%v", store.bundles[0]),
+				} {
+					if strings.Contains(out, secret) {
+						t.Errorf("the %s holds %s", where, what)
+					}
+				}
+			}
+		})
 	}
 }

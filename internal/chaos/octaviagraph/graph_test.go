@@ -76,9 +76,19 @@ func (f *recordingOctavia) CreateListener(_ context.Context, l plan.Listener, lb
 	return f.create("CreateListener", octavia.KindListener, l.Name)
 }
 
+func (f *recordingOctavia) CreateTLSListener(_ context.Context, l plan.Listener, lbID, certRef string) (resource.Resource, error) {
+	f.record("CreateTLSListener %s lb=%s certificate=%s", l.Name, lbID, certRef)
+	return f.create("CreateTLSListener", octavia.KindListener, l.Name)
+}
+
 func (f *recordingOctavia) CreatePool(_ context.Context, p plan.Pool, lbID, listenerID, algorithm string) (resource.Resource, error) {
 	f.record("CreatePool %s lb=%s listener=%s algorithm=%s", p.Name, lbID, listenerID, algorithm)
 	return f.create("CreatePool", octavia.KindPool, p.Name)
+}
+
+func (f *recordingOctavia) CreateHTTPPool(_ context.Context, p plan.Pool, lbID, listenerID, algorithm string) (resource.Resource, error) {
+	f.record("CreateHTTPPool %s lb=%s listener=%s algorithm=%s", p.Name, lbID, listenerID, algorithm)
+	return f.create("CreateHTTPPool", octavia.KindPool, p.Name)
 }
 
 func (f *recordingOctavia) CreateMember(_ context.Context, m plan.Member, poolID, subnetID string) (resource.Resource, error) {
