@@ -15,7 +15,7 @@ import (
 )
 
 // newPlacementCmd builds the "placement" command namespace and attaches its
-// subcommands: generate, apply, status, report, and cleanup.
+// subcommands: generate, apply, chaos, status, report, and cleanup.
 // report is the same service-agnostic builder the other namespaces use.
 func newPlacementCmd(opts *globalOptions) *cobra.Command {
 	cmd := &cobra.Command{
@@ -30,6 +30,7 @@ func newPlacementCmd(opts *globalOptions) *cobra.Command {
 	cmd.AddCommand(
 		newPlacementGenerateCmd(opts),
 		newPlacementApplyCmd(opts),
+		newPlacementChaosCmd(opts),
 		newPlacementStatusCmd(opts),
 		newReportCmd(opts),
 		newPlacementCleanupCmd(opts),

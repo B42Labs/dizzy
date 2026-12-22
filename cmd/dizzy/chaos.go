@@ -35,8 +35,9 @@ const (
 )
 
 // chaosCheckpointInterval is how often a running chaos command rewrites its run
-// record, so a killed process leaves a record at most about this old.
-const chaosCheckpointInterval = time.Minute
+// record, so a killed process leaves a record at most about this old. It is a
+// variable only for the tests to shorten.
+var chaosCheckpointInterval = time.Minute
 
 // chaosFlags holds the dedicated chaos flag values; whether each one overrides
 // the scenario block is decided by cmd.Flags().Changed.

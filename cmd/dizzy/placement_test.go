@@ -272,6 +272,13 @@ func (f *fakePlacementCloud) answer(r *http.Request) (status int, body any) {
 	return 200, obj{"resource_provider_generation": p.generation, "inventories": obj{}, "traits": []string{}, "aggregates": in.Aggregates}
 }
 
+// setFault replaces the fault hook.
+func (f *fakePlacementCloud) setFault(fault func(r *http.Request) int) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.fault = fault
+}
+
 // log returns the requests so far whose line starts with one of prefixes, all of
 // them without any.
 func (f *fakePlacementCloud) log(prefixes ...string) []string {
@@ -430,7 +437,7 @@ func TestPlacementSubcommandsRegistered(t *testing.T) {
 	if cmd == nil {
 		t.Fatal("placement command not registered on root")
 	}
-	for _, name := range []string{"generate", "apply", "status", "report", "cleanup"} {
+	for _, name := range []string{"generate", "apply", "chaos", "status", "report", "cleanup"} {
 		if findSubcommand(cmd, name) == nil {
 			t.Errorf("placement %s not registered", name)
 		}
@@ -527,12 +534,14 @@ func TestPlacementFlagErrors(t *testing.T) {
 		want string
 	}{
 		{[]string{"apply", "--scenario", sample, "--privilege", "domain"}, privilege},
+		{[]string{"chaos", "--scenario", sample, "--duration", "1m", "--privilege", "domain"}, privilege},
 		{[]string{"apply", "--scenario", sample, "--resource-classes", "nova"}, `invalid --resource-classes "nova": want custom or standard`},
 		{[]string{"apply", "--scenario", large, "--resource-classes", "standard"}, "--resource-classes standard maps at most 3 resource classes, the plan has 4; use --set resources.resource_classes=3"},
 		{[]string{"status"}, `required flag(s) "run" not set`},
 		{[]string{"cleanup"}, "exactly one of --run or --run-id is required"},
 		// With every flag in order, the cloud is what is missing.
 		{[]string{"apply", "--scenario", sample}, "creating placement client"},
+		{[]string{"chaos", "--scenario", sample, "--duration", "1m"}, "creating placement client"},
 		{[]string{"cleanup", "--run-id", "a1b2c3d4"}, "creating placement client"},
 	} {
 		t.Run(strings.Join(tc.args, " "), func(t *testing.T) {
@@ -672,7 +681,7 @@ func TestPlacementPrechecks(t *testing.T) {
 			f := newFakePlacementCloud(t)
 			tc.setup(f)
 			t.Chdir(t.TempDir())
-			for _, args := range [][]string{{"apply"}} {
+			for _, args := range [][]string{{"apply"}, {"chaos", "--duration", "1s"}} {
 				_, err := execPlacement(context.Background(), t, append(args, "--scenario", scenario, "--privilege", tc.privilege)...)
 				wantError(t, err, tc.want)
 			}
