@@ -319,6 +319,34 @@ func NewKeyManagerClient(ctx context.Context, cloudName string) (*gophercloud.Se
 	return client, nil
 }
 
+// placementMicroversion is the Placement API microversion the client is pinned
+// to. 1.38 (Xena) is the lowest one with consumer_type, which lets cleanup tell
+// dizzy's consumers from all others. It includes parent_provider_uuid (1.14),
+// generation-checked aggregates (1.19), and consumer_generation (1.28).
+const placementMicroversion = "1.38"
+
+// NewPlacementClient authenticates against the cloud described in clouds.yaml
+// and returns a PlacementV1 service client pinned to placementMicroversion. The
+// client does not check that the cloud supports that microversion; a command
+// does so with placement.CheckMicroversion before it writes. A cloud whose
+// catalog has no placement endpoint fails here, before any resource is written.
+// When cloudName is empty the cloud is selected from the OS_CLOUD environment
+// variable, following the standard clouds.yaml search paths.
+func NewPlacementClient(ctx context.Context, cloudName string) (*gophercloud.ServiceClient, error) {
+	provider, endpointOptions, err := newProvider(ctx, cloudName)
+	if err != nil {
+		return nil, err
+	}
+
+	client, err := openstack.NewPlacementV1(provider, endpointOptions)
+	if err != nil {
+		return nil, fmt.Errorf("creating placement v1 client: %w", err)
+	}
+	client.Microversion = placementMicroversion
+
+	return client, nil
+}
+
 // ComputeStack bundles the four service clients a Nova run needs, all built from
 // one authentication: Compute (Nova) for servers and their attachments, Network
 // (Neutron) for the companion networks/subnets/ports, BlockStorage (Cinder) for
