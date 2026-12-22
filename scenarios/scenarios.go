@@ -9,7 +9,7 @@ import "embed"
 // service-scoped path (for example "neutron/medium.yaml", "cinder/small.yaml",
 // "keystone/small.yaml", "nova/small.yaml", "glance/small.yaml",
 // "barbican/small.yaml", "octavia/small.yaml", "mix/small.yaml",
-// "c5c3/small.yaml", or "horizon/small.yaml").
+// "c5c3/small.yaml", "horizon/small.yaml", or "placement/small.yaml").
 //
-//go:embed neutron cinder keystone nova glance barbican octavia mix c5c3 horizon
+//go:embed neutron cinder keystone nova glance barbican octavia mix c5c3 horizon placement
 var Files embed.FS

@@ -1,0 +1,35 @@
+name: small
+seed: 42                        # deterministic; same seed => same plan
+
+# Every object is synthetic, and Placement objects are global to the cloud, not
+# to a project. dizzy builds a forest of nested resource providers with its own
+# resource classes and traits, queries allocation candidates against it, claims
+# allocations, and changes inventory totals. No provider offers a class Nova
+# asks for, so none can receive a server.
+resources:
+  resource_classes: 2           # custom resource classes
+  traits:           4           # custom traits
+  providers:        10          # resource providers across all trees
+  allocations:      10          # consumers, each with one allocation
+  queries:          10          # allocation-candidate queries
+
+distribution:
+  children_per_provider:    { min: 0, max: 3 }      # children drawn per provider above its tree's depth
+  tree_depth:               { min: 1, max: 2 }      # levels per tree; 1 = a root without children
+  inventories_per_provider: { min: 1, max: 2 }      # distinct classes per provider
+  inventory_total:          { min: 8, max: 64 }     # units per inventory
+  traits_per_provider:      { min: 0, max: 2 }      # distinct traits per provider
+  resources_per_query:      { min: 1, max: 2 }      # distinct classes per query
+  claims_per_allocation:    { min: 1, max: 2 }      # (provider, class) pairs one consumer claims
+  amount_per_claim:         { min: 1, max: 4 }      # units per claim, and per class of a query
+  required_trait_ratio:     0.5                     # fraction of queries that require a trait
+  inventory_update_ratio:   0.3                     # fraction of inventories whose total changes later
+
+chaos:                                 # `placement chaos --scenario scenarios/placement/small.yaml` runs as-is
+  duration: 5m                         # total runtime; the only hard stop besides Ctrl-C
+  interval: { min: 200ms, max: 3s }    # random delay drawn per churn tick
+  parallel: { max: 4 }                 # per-tick fan-out, drawn in [1, max]; capped by --concurrency
+  churn_ratio: 0.5                     # create bias at steady state (0..1)
+  target_fill: 0.8                     # fraction of the envelope kept populated (0..1)
+  query_ratio: 0.5                     # probability per step of one candidate query
+  lifecycle_ratio: 0.3                 # probability per step without a query of updating one provider's totals
