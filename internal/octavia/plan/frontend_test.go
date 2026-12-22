@@ -2,6 +2,7 @@ package plan
 
 import (
 	"encoding/json"
+	"reflect"
 	"testing"
 )
 
@@ -81,6 +82,7 @@ func TestFrontendValidateAcceptsBoundaryValues(t *testing.T) {
 		{name: "one server in the pools of two load balancers", mutate: func(f *Frontend) { f.Members[4].Server = "srv-0001" }},
 		{name: "members of one pool on different ports", mutate: func(f *Frontend) { f.Members[1].Port = 30005 }},
 		{name: "network no other collection names", mutate: func(f *Frontend) { f.LoadBalancers[1].Network = "net-0099" }},
+		{name: "a certificate per TLS listener", mutate: func(f *Frontend) { f.Listeners[1].Certificate, f.Listeners[2].Certificate = "crt-0001", "crt-0002" }},
 		{name: "pool without members or monitor", mutate: func(f *Frontend) { f.Members = f.Members[:4]; f.HealthMonitors = f.HealthMonitors[:2] }},
 	}
 	for _, tc := range tests {
@@ -98,7 +100,7 @@ func TestFrontendValidateAcceptsBoundaryValues(t *testing.T) {
 // malformed variant with exactly the error naming its offender: an empty or
 // duplicate name in every collection, a load balancer without a network, the
 // listener, pool, and health monitor faults Plan.Validate reports in the same
-// words, and a member of an unknown pool, not named MemberName(<its pool>, n),
+// words, a certificate two listeners use, and a member of an unknown pool, not named MemberName(<its pool>, n),
 // without a server, off the port range, or putting its server into its pool a
 // second time.
 func TestFrontendValidateRejectsMalformedFrontends(t *testing.T) {
@@ -118,6 +120,7 @@ func TestFrontendValidateRejectsMalformedFrontends(t *testing.T) {
 		{name: "listener references unknown load balancer", mutate: func(f *Frontend) { f.Listeners[2].LoadBalancer = "lb-0009" }, wantErr: `listener "lsn-0003" references unknown load balancer "lb-0009"`},
 		{name: "listener port 0", mutate: func(f *Frontend) { f.Listeners[1].Port = 0 }, wantErr: `listener "lsn-0002" has port 0, want 1 to 65535`},
 		{name: "duplicate listener port on one load balancer", mutate: func(f *Frontend) { f.Listeners[1].Port = 80 }, wantErr: `listener "lsn-0002" uses port 80 of load balancer "lb-0001", already taken by listener "lsn-0001"`},
+		{name: "certificate of two listeners", mutate: func(f *Frontend) { f.Listeners[1].Certificate, f.Listeners[2].Certificate = "crt-0001", "crt-0001" }, wantErr: `listener "lsn-0003" uses certificate "crt-0001", already used by listener "lsn-0002"`},
 
 		// Pools, with the texts of Plan.Validate.
 		{name: "empty pool name", mutate: func(f *Frontend) { f.Pools[2].Name = "" }, wantErr: `pool at index 2 has an empty name`},
@@ -256,6 +259,49 @@ func TestFrontendJSONEncodingOmitsEmptyProvider(t *testing.T) {
 		t.Fatalf("json.Marshal: %v", err)
 	}
 	want := `{"loadBalancers":[],"listeners":[],"pools":[],"members":[],"healthMonitors":[]}`
+	if string(got) != want {
+		t.Errorf("json.Marshal =\n%s\nwant\n%s", got, want)
+	}
+}
+
+// TestFrontendCertificates asserts the certificates come in the plan order of
+// their listeners, and that a frontend without a TLS listener has none.
+func TestFrontendCertificates(t *testing.T) {
+	tls := wellFormedFrontend()
+	tls.Listeners[1].Certificate, tls.Listeners[2].Certificate = "crt-0002", "crt-0001"
+	for name, tc := range map[string]struct {
+		f    *Frontend
+		want []string
+	}{
+		"no listeners":       {&Frontend{}, nil},
+		"only TCP listeners": {wellFormedFrontend(), nil},
+		"two TLS listeners":  {tls, []string{"crt-0002", "crt-0001"}},
+	} {
+		if got := tc.f.Certificates(); !reflect.DeepEqual(got, tc.want) {
+			t.Errorf("%s: Certificates() = %#v, want %#v", name, got, tc.want)
+		}
+	}
+}
+
+// TestFrontendJSONEncodingTLS asserts the service user and a listener's
+// certificate name encode under their own keys, the certificate on its listener
+// alone.
+func TestFrontendJSONEncodingTLS(t *testing.T) {
+	f := &Frontend{
+		ServiceUser: "u-octavia",
+		Listeners: []Listener{
+			{Name: "lsn-0001", LoadBalancer: "lb-0001", Port: 80},
+			{Name: "lsn-0002", LoadBalancer: "lb-0001", Port: 443, Certificate: "crt-0001"},
+		},
+	}
+	got, err := json.Marshal(f)
+	if err != nil {
+		t.Fatalf("json.Marshal: %v", err)
+	}
+	want := `{"serviceUser":"u-octavia","loadBalancers":null,"listeners":[` +
+		`{"name":"lsn-0001","loadBalancer":"lb-0001","port":80},` +
+		`{"name":"lsn-0002","loadBalancer":"lb-0001","port":443,"certificate":"crt-0001"}],` +
+		`"pools":null,"members":null,"healthMonitors":null}`
 	if string(got) != want {
 		t.Errorf("json.Marshal =\n%s\nwant\n%s", got, want)
 	}

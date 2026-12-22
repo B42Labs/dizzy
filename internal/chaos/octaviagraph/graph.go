@@ -80,30 +80,31 @@ type Octavia interface {
 // The production *octavia.Client must satisfy the seam.
 var _ Octavia = (*octavia.Client)(nil)
 
-// bindings holds the pool algorithm bound to each load balancer's current
+// bindings holds the provider Octavia reported for each load balancer's current
 // instance, keyed by the load balancer's logical name. A load balancer create
-// writes it once the load balancer is ACTIVE, and the pool creates of that load
-// balancer read it; the engine runs a pool create only after its load
-// balancer's create finished, on another goroutine, so the map is guarded.
+// writes it once the load balancer is ACTIVE. The pool creates of that load
+// balancer read it for their algorithm, and a frontend's certificate creates for
+// whether the provider terminates TLS; the engine runs either only after the
+// load balancer's create finished, on another goroutine, so the map is guarded.
 type bindings struct {
-	mu        sync.Mutex
-	algorithm map[string]string
+	mu       sync.Mutex
+	provider map[string]string
 }
 
-// set binds algorithm to the load balancer named lb.
-func (b *bindings) set(lb, algorithm string) {
+// set binds provider to the load balancer named lb.
+func (b *bindings) set(lb, provider string) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	b.algorithm[lb] = algorithm
+	b.provider[lb] = provider
 }
 
-// get returns the algorithm bound to the load balancer named lb, and whether
-// one is bound.
+// get returns the provider bound to the load balancer named lb, and whether one
+// is bound.
 func (b *bindings) get(lb string) (string, bool) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	algorithm, ok := b.algorithm[lb]
-	return algorithm, ok
+	provider, ok := b.provider[lb]
+	return provider, ok
 }
 
 // Build turns an Octavia plan into the churn graph. It emits, in plan order and
@@ -150,7 +151,7 @@ func Build(p *plan.Plan, c Octavia, opTimeout time.Duration) ([]chaos.Node, erro
 	for _, pl := range p.Pools {
 		poolLB[pl.Name] = listenerLB[pl.Listener]
 	}
-	bound := &bindings{algorithm: make(map[string]string, len(p.LoadBalancers))}
+	bound := &bindings{provider: make(map[string]string, len(p.LoadBalancers))}
 
 	var nodes []chaos.Node
 
@@ -217,13 +218,13 @@ func Build(p *plan.Plan, c Octavia, opTimeout time.Duration) ([]chaos.Node, erro
 		nodes = append(nodes, chaos.Node{
 			Key: pl.Name, Kind: octavia.KindPool, Parents: []string{pl.Listener, lbName}, Gate: gates[lbName],
 			Create: func(ctx context.Context, ids map[string]string) (resource.Resource, error) {
-				algorithm, ok := bound.get(lbName)
+				provider, ok := bound.get(lbName)
 				if !ok {
 					return resource.Resource{}, fmt.Errorf("no pool algorithm bound for load balancer %q", lbName)
 				}
 				return createChild(ctx, opTimeout, c, lbRef(lbName, ids), octavia.KindPool,
 					func(ctx context.Context) (resource.Resource, error) {
-						return c.CreatePool(ctx, pl, ids[lbName], ids[pl.Listener], algorithm)
+						return c.CreatePool(ctx, pl, ids[lbName], ids[pl.Listener], octavia.PoolAlgorithm(provider))
 					})
 			},
 			Delete: func(ctx context.Context, ids map[string]string, res resource.Resource) error {
@@ -319,10 +320,10 @@ func createNetwork(ctx context.Context, opTimeout time.Duration, c Octavia, n pl
 
 // createLoadBalancer creates the load balancer lb with its VIP on subnetID
 // through provider and waits for it to become ACTIVE. Once it is, it binds the
-// pool algorithm of the provider Octavia reports for it, the effective
-// provider, so the pools of this instance get an algorithm the provider
-// supports, as apply does. A wait that fails returns the load balancer with the
-// error and binds nothing; the engine then skips its children.
+// provider Octavia reports for it, the effective provider, so the pools of this
+// instance get an algorithm the provider supports, as apply does. A wait that
+// fails returns the load balancer with the error and binds nothing; the engine
+// then skips its children.
 func createLoadBalancer(ctx context.Context, opTimeout time.Duration, c Octavia, bound *bindings, lb plan.LoadBalancer, subnetID, provider string) (resource.Resource, error) {
 	var (
 		res       resource.Resource
@@ -341,9 +342,8 @@ func createLoadBalancer(ctx context.Context, opTimeout time.Duration, c Octavia,
 	if err := waitActive(ctx, opTimeout, c, res, octavia.KindLoadBalancer); err != nil {
 		return res, err
 	}
-	algorithm := octavia.PoolAlgorithm(effective)
-	bound.set(lb.Name, algorithm)
-	slog.Info("load balancer provider bound", "logical", lb.Name, "provider", effective, "algorithm", algorithm)
+	bound.set(lb.Name, effective)
+	slog.Info("load balancer provider bound", "logical", lb.Name, "provider", effective, "algorithm", octavia.PoolAlgorithm(effective))
 	return res, nil
 }
 

@@ -71,6 +71,8 @@ type fakeOctavia struct {
 	addressErrs    map[string][]error // server logical -> the errors its next ServerAddress calls return
 	serverLog      []string           // "address <server> ok|failed" and "delete <server>", in call order
 	lbSubnets      []string           // the subnet every load balancer create was given
+	lbProviders    []string           // the provider every load balancer create asked for
+	tlsRefs        map[string]string  // logical name of a TLS listener -> the certificate reference it was given
 	memberCreates  []memberCreate     // every create of a member backed by a server
 }
 
@@ -95,6 +97,7 @@ func newFakeOctavia() *fakeOctavia {
 		booted:         make(map[string]bool),
 		memberDeleting: make(map[string]string),
 		addressErrs:    make(map[string][]error),
+		tlsRefs:        make(map[string]string),
 	}
 }
 
@@ -203,10 +206,11 @@ func (f *fakeOctavia) CreateSubnet(_ context.Context, n plan.Network, networkID 
 
 func (f *fakeOctavia) WaitForReady(context.Context, resource.Resource) error { return nil }
 
-func (f *fakeOctavia) CreateLoadBalancer(_ context.Context, lb plan.LoadBalancer, subnetID, _ string) (resource.Resource, string, error) {
+func (f *fakeOctavia) CreateLoadBalancer(_ context.Context, lb plan.LoadBalancer, subnetID, provider string) (resource.Resource, string, error) {
 	f.mu.Lock()
 	res := f.add(octavia.KindLoadBalancer, lb.Name, "", subnetID)
 	f.lbSubnets = append(f.lbSubnets, subnetID)
+	f.lbProviders = append(f.lbProviders, provider)
 	f.mu.Unlock()
 	f.enter(res.ID)
 	defer f.exit(res.ID)
@@ -222,6 +226,13 @@ func (f *fakeOctavia) CreateListener(_ context.Context, l plan.Listener, lbID st
 	return f.add(octavia.KindListener, l.Name, lbID, lbID), nil
 }
 
+func (f *fakeOctavia) CreateTLSListener(ctx context.Context, l plan.Listener, lbID, certRef string) (resource.Resource, error) {
+	f.mu.Lock()
+	f.tlsRefs[l.Name] = certRef
+	f.mu.Unlock()
+	return f.CreateListener(ctx, l, lbID)
+}
+
 func (f *fakeOctavia) CreatePool(_ context.Context, p plan.Pool, lbID, listenerID, algorithm string) (resource.Resource, error) {
 	f.enter(lbID)
 	defer f.exit(lbID)
@@ -231,6 +242,10 @@ func (f *fakeOctavia) CreatePool(_ context.Context, p plan.Pool, lbID, listenerI
 		f.violate("pool %s created without an algorithm", p.Name)
 	}
 	return f.add(octavia.KindPool, p.Name, lbID, listenerID, lbID), nil
+}
+
+func (f *fakeOctavia) CreateHTTPPool(ctx context.Context, p plan.Pool, lbID, listenerID, algorithm string) (resource.Resource, error) {
+	return f.CreatePool(ctx, p, lbID, listenerID, algorithm)
 }
 
 func (f *fakeOctavia) CreateMember(_ context.Context, m plan.Member, poolID, subnetID string) (resource.Resource, error) {

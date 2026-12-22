@@ -95,7 +95,7 @@ func bindMixOctavia(ctx context.Context, opts *globalOptions, in mixLaneInput, c
 	if err := octavia.PrecheckFrontendQuota(ctx, ls.LoadBalancer, f); err != nil {
 		return err
 	}
-	nodes, err := octaviagraph.BuildFrontend(f, client, rollValues(l.Nodes), opts.timeout)
+	nodes, err := octaviagraph.BuildFrontend(f, client, nil, rollValues(l.Nodes), opts.timeout)
 	if err != nil {
 		return fmt.Errorf("building load-balancer graph: %w", err)
 	}

@@ -50,12 +50,15 @@ type LoadBalancer struct {
 	Network string `json:"network"`
 }
 
-// Listener is one TCP listener of LoadBalancer on Port. No two listeners of one
-// load balancer share a port.
+// Listener is one listener of LoadBalancer on Port. No two listeners of one
+// load balancer share a port. Certificate is the logical name of the
+// certificate the listener terminates TLS with, empty for a TCP listener. Only a
+// Frontend has listeners with one.
 type Listener struct {
 	Name         string `json:"name"`
 	LoadBalancer string `json:"loadBalancer"`
 	Port         int    `json:"port"`
+	Certificate  string `json:"certificate,omitempty"`
 }
 
 // Pool is the default pool of Listener. A listener has at most one pool, so the
