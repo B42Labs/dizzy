@@ -144,7 +144,8 @@ $ dizzy neutron monitor --os-cloud project-b --scenario scenarios/neutron/small.
 
 Give Prometheus both targets. Two monitors still need
 [different projects](monitor-a-cloud.md#change-what-is-measured), because of
-the pre-flight sweep.
+the pre-flight sweep. For `placement monitor --reclaim-orphans` different
+projects are not enough, because its sweep covers the whole cloud.
 
 ## Keep the listener off the open network
 

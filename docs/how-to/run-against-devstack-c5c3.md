@@ -61,7 +61,7 @@ the run deletes those and finds nothing to delete otherwise. The entry's
 
 Note that `scenarios/keystone/medium.yaml` declares two domains and is therefore
 admin-only — fine here, since the `devstack-c5c3` targets use admin credentials.
-See [Keystone's privilege model](../explanation/privilege-model.md).
+See [Privilege models](../explanation/privilege-model.md).
 
 ## Put pressure on the token path
 

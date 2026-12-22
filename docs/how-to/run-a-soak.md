@@ -22,6 +22,7 @@ $ dizzy nova chaos --scenario scenarios/nova/small.yaml          # 5m
 $ dizzy glance chaos --scenario scenarios/glance/small.yaml      # 5m
 $ dizzy barbican chaos --scenario scenarios/barbican/small.yaml  # 5m
 $ dizzy octavia chaos --scenario scenarios/octavia/small.yaml    # 5m
+$ dizzy placement chaos --scenario scenarios/placement/small.yaml  # 5m
 $ dizzy mix chaos --scenario scenarios/mix/small.yaml            # 5m
 ```
 
@@ -99,9 +100,9 @@ pool is the real ceiling.
 
 ## Add mutations
 
-Cinder, Keystone, Nova, Glance, Barbican, Octavia, and Horizon can mutate live
-resources instead of only creating and deleting them. Mutations do not change
-the population.
+Cinder, Keystone, Nova, Glance, Barbican, Octavia, Placement, and Horizon can
+mutate live resources instead of only creating and deleting them. Mutations do
+not change the population.
 
 ```console
 $ dizzy cinder chaos --scenario scenarios/cinder/medium.yaml \
@@ -115,6 +116,9 @@ $ dizzy barbican chaos --scenario scenarios/barbican/small.yaml \
 
 $ dizzy octavia chaos --scenario scenarios/octavia/small.yaml \
     --duration 30m --update-ratio 0.5
+
+$ dizzy placement chaos --scenario scenarios/placement/small.yaml --os-cloud admin \
+    --duration 30m --query-ratio 0.7 --lifecycle-ratio 0.5
 
 $ dizzy horizon chaos --scenario scenarios/horizon/small.yaml \
     --horizon-url https://horizon.example.com --duration 30m --browse-ratio 0.5
@@ -160,6 +164,18 @@ Each resource instance is mutated at most once per lifetime, and re-armed when i
 is deleted and recreated. The exception is the `mix` Legacy persona: its
 servers, volumes and ports are never deleted and are changed again and again
 (see [Mix workloads in one run](#mix-workloads-in-one-run)).
+
+`placement chaos` also sends queries, which belong to no live resource.
+`--query-ratio` is the probability per churn step of one allocation-candidate
+query, and `--lifecycle-ratio` the probability, for a step without a query, of
+changing the inventory totals of one live provider in place. With the command
+above 70% of the steps are queries, and an update is drawn on half of the rest.
+Once every live provider has had its update, such a step creates or deletes
+instead. Set
+`--query-ratio 0` or `--lifecycle-ratio 0` to switch either off. The churn needs
+the admin role, and it must not run while a `placement monitor
+--reclaim-orphans` runs anywhere on the same cloud, since that sweep deletes its
+providers.
 
 ## Keep the resources for inspection
 

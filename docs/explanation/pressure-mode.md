@@ -339,7 +339,7 @@ Neutron, Cinder or Glance with tokens they have to reject; it exists to load
 the services' rejection path. `probe`, `bad_token` and the propagation probe
 are all off by default. The verb also needs the admin tier, since validating
 and revoking other users' tokens and listing their role assignments are admin
-operations; see [Keystone's privilege model](privilege-model.md).
+operations; see [Privilege models](privilege-model.md).
 
 `pressure` therefore belongs on a lab or on the
 [`devstack-c5c3`](../how-to/run-against-devstack-c5c3.md) stack, never on a

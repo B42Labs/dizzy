@@ -517,7 +517,7 @@ Expanded counts at each profile's shipped seed:
 `small` keeps a single domain so it stays runnable in domain-manager mode.
 `medium` and `large` declare more than one domain and are therefore admin-only.
 `keystone pressure` runs every profile, `small` included, in admin mode only.
-See [Keystone's privilege model](../explanation/privilege-model.md).
+See [Privilege models](../explanation/privilege-model.md).
 
 ## Nova
 
@@ -973,6 +973,101 @@ monitor support runs a profile with `--set resources.health_monitors=0`.
 Octavia's project quotas default to unlimited (`-1`), so the profiles are
 bounded by build time rather than by quota; on a project with lowered quotas
 the `apply` pre-check names the ones that block.
+
+## Placement
+
+```yaml
+name: small
+seed: 42
+
+resources:
+  resource_classes: 2           # custom resource classes
+  traits:           4           # custom traits
+  providers:        10          # resource providers across all trees
+  allocations:      10          # consumers, each with one allocation
+  queries:          10          # allocation-candidate queries
+
+distribution:
+  children_per_provider:    { min: 0, max: 3 }      # children drawn per provider above its tree's depth
+  tree_depth:               { min: 1, max: 2 }      # levels per tree; 1 = a root without children
+  inventories_per_provider: { min: 1, max: 2 }      # distinct classes per provider
+  inventory_total:          { min: 8, max: 64 }     # units per inventory
+  traits_per_provider:      { min: 0, max: 2 }      # distinct traits per provider
+  resources_per_query:      { min: 1, max: 2 }      # distinct classes per query
+  claims_per_allocation:    { min: 1, max: 2 }      # (provider, class) pairs one consumer claims
+  amount_per_claim:         { min: 1, max: 4 }      # units per claim, and per class of a query
+  required_trait_ratio:     0.5                     # fraction of queries that require a trait
+  inventory_update_ratio:   0.3                     # fraction of inventories whose total changes later
+
+chaos:                                 # `placement chaos --scenario scenarios/placement/small.yaml` runs as-is
+  duration: 5m                         # total runtime; the only hard stop besides Ctrl-C
+  interval: { min: 200ms, max: 3s }    # random delay drawn per churn tick
+  parallel: { max: 4 }                 # per-tick fan-out, drawn in [1, max]; capped by --concurrency
+  churn_ratio: 0.5                     # create bias at steady state (0..1)
+  target_fill: 0.8                     # fraction of the envelope kept populated (0..1)
+  query_ratio: 0.5                     # probability per step of one candidate query
+  lifecycle_ratio: 0.3                 # probability per step without a query of updating one provider's totals
+```
+
+Every object is synthetic, so a run references no compute host, no existing
+trait and, unless `placement apply --resource-classes standard` asks for them,
+no existing class. Placement objects are global to the cloud and belong to no
+project; see
+[Resource identity and cleanup](../explanation/resource-identity.md).
+
+| Key | Type | Meaning |
+|---|---|---|
+| `seed` | int | Seed of every draw below; the global `--seed` flag overrides it |
+| `resources.resource_classes` | int | Custom resource classes; at least 1 when `providers > 0`. `--resource-classes standard` maps at most 3 |
+| `resources.traits` | int | Custom traits |
+| `resources.providers` | int | Resource providers across all trees; at least 1 when `allocations > 0` or `queries > 0` |
+| `resources.allocations` | int | Consumers, each of which claims once |
+| `resources.queries` | int | Allocation-candidate queries |
+| `distribution.children_per_provider` | range | Children per provider above its tree's depth |
+| `distribution.tree_depth` | range | Levels per tree, 1 being a root alone; `min` at least 1 when `providers > 0` |
+| `distribution.inventories_per_provider` | range | Distinct classes a provider offers; `min` at least 1 and `max` at most `resource_classes` when `providers > 0` |
+| `distribution.inventory_total` | range | Units per inventory; `min` at least 1 when `providers > 0` |
+| `distribution.traits_per_provider` | range | Distinct traits per provider; `max` at most `traits` when `providers > 0` |
+| `distribution.resources_per_query` | range | Distinct classes per query; `min` at least 1 and `max` at most `resource_classes` when `queries > 0` |
+| `distribution.claims_per_allocation` | range | (Provider, class) pairs one consumer claims; `min` at least 1 when `allocations > 0` |
+| `distribution.amount_per_claim` | range | Units per claim and per class of a query; `min` at least 1 when `allocations > 0` or `queries > 0`, `max` at most `inventory_total.min` |
+| `distribution.required_trait_ratio` | ratio | Fraction of the queries that require a trait |
+| `distribution.inventory_update_ratio` | ratio | Fraction of the inventories whose total changes later; above 0 it needs an `inventory_total` range of at least two values |
+
+`--set` takes each range as its two ends, e.g.
+`--set distribution.tree_depth.max=4`.
+
+The plan is a forest drawn in a fixed order, so the same scenario and seed always
+build the same one:
+
+- Classes are `rc-<nnnn>`, traits `tr-<nnnn>`, providers `rp-<nnnn>`, queries
+  `query-<nnnn>` and allocations `alloc-<nnnn>`, each counting from 1.
+- A root starts a tree, which draws its depth and grows level by level. When the
+  tree is complete and providers are left, the next root starts, so
+  `resources.providers` is met exactly and the number of trees follows from it.
+- Each query is drawn from the inventories of one provider, and from its traits
+  when it requires one. It therefore always finds at least that provider in a
+  forest nothing is claimed from.
+- Claims only take units still left, so the plan as a whole fits its providers.
+  When nothing is left for an allocation, `generate` fails and says what to
+  change:
+  `allocation alloc-0121: no inventory has 1 unit(s) left; raise distribution.inventory_total or lower resources.allocations`.
+- An update moves an inventory to a second total from the same range, but never
+  below what the plan claims from it.
+
+With every count at 0 the plan is empty and `apply` writes nothing but its run
+record.
+
+### Profiles
+
+Expanded counts at each profile's shipped seed, as `placement apply --dry-run`
+prints them:
+
+| Profile | Resource classes | Traits | Providers (levels) | Inventories | Updates | Queries | Allocations (claims) | Chaos duration |
+|---|---|---|---|---|---|---|---|---|
+| `small` | 2 | 4 | 10 (2) | 13 | 5 | 10 | 10 (16) | 5m |
+| `medium` | 3 | 8 | 50 (3) | 95 | 35 | 50 | 60 (134) | 30m |
+| `large` | 4 | 16 | 200 (3) | 408 | 135 | 200 | 300 (584) | 1h |
 
 ## Mix
 
@@ -1457,6 +1552,8 @@ chaos:                                # the block shipped by scenarios/neutron/m
 | `lifecycle_ratio` | ratio | glance | Probability per step of mutating a live image (deactivate/reactivate, visibility flip, member add/remove, or metadata churn) |
 | `retrieve_ratio` | ratio | barbican | Probability per step of one read-back: the payload of a live secret the plan marks for read-back, byte-compared; the users of a live ACL; or a live consumer in its container's list. `0` switches all three off |
 | `update_ratio` | ratio | octavia | Probability per step of setting a live listener or member to `admin_state_up=false` and back to `true` |
+| `query_ratio` | ratio | placement | Probability per step of one allocation-candidate query, drawn before anything else. Omitted falls back to `0.5`; `0` switches the queries off |
+| `lifecycle_ratio` | ratio | placement | Probability, on a step that drew no query, of changing the inventory totals of a live provider. Omitted falls back to `0.3`; `0` switches the updates off. With `query_ratio: 0.5` and `lifecycle_ratio: 0.3`, an update is drawn on 15% of the steps; a draw that finds no provider left to update creates or deletes instead |
 | `browse_ratio` | ratio | horizon | Probability per step that a live session browses: loads its pages and switches project as its plan says, at most once per login. Omitted falls back to `0.3`; `0` switches browsing off |
 
 Every built-in profile except `scenarios/c5c3/small.yaml` carries a `chaos:`

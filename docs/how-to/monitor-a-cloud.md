@@ -7,12 +7,13 @@ buried in per-run JSON files.
 
 Available in every service namespace: `neutron monitor`, `cinder monitor`,
 `keystone monitor`, `nova monitor`, `glance monitor`, `barbican monitor`,
-`octavia monitor`, and `c5c3 monitor`.
+`octavia monitor`, `placement monitor`, and `c5c3 monitor`.
 
 > **One `dizzy` per project.** The pre-flight sweep reclaims any `dizzy`-tagged
 > resource it finds, so a concurrent `apply` or `chaos` in the same project would
-> be torn down mid-flight. See
-> [Resource identity and cleanup](../explanation/resource-identity.md).
+> be torn down mid-flight. `placement monitor` sweeps only with
+> `--reclaim-orphans`, and then the rule is one `dizzy placement` per **cloud**.
+> See [Resource identity and cleanup](../explanation/resource-identity.md).
 
 ## Run it continuously
 
@@ -92,7 +93,10 @@ $ dizzy neutron monitor --scenario scenarios/neutron/small.yaml --seed 1 --otel 
 $ dizzy neutron monitor --scenario scenarios/neutron/small.yaml --seed 2 --otel &
 ```
 
-…but only if they target **different projects**, because of the sweep.
+…but only if they target **different projects**, because of the sweep. Placement
+objects belong to no project, so two `placement monitor` processes may share a
+cloud, whatever their projects, as long as none of them runs with
+`--reclaim-orphans`.
 
 ## Monitor Cinder or Keystone
 
@@ -203,6 +207,53 @@ router interface for example, fails every sweep at `--timeout` until you clean
 that run up with its own namespace's `cleanup --run-id <id>`; the id is the
 second field of the network's `dizzy-<id>-<logical>` name.
 
+## Monitor Placement
+
+Same cadence, fixed-seed, and shutdown semantics:
+
+```console
+$ dizzy placement monitor --scenario scenarios/placement/small.yaml --os-cloud admin --otel
+```
+
+`placement monitor` needs a project-scoped credential with the `admin` role, or
+`service` where the cloud's policy grants it that much. It checks the
+microversion and the role once at startup, so a cloud older than Xena or a
+member credential fails before the loop begins.
+
+Every iteration builds a small tree of synthetic resource providers with custom
+resource classes, queries allocation candidates against it, claims allocations,
+updates inventories, and deletes everything again. No provider offers a class
+Nova asks for, so no server is ever scheduled onto one.
+
+Watch two series of `dizzy.operation.duration` and one of
+`dizzy.operation.errors`. `kind=candidate_query` is the query every Nova boot
+starts with, but for dizzy's own resource classes, so its latency shows the load
+on Placement and its database, not the number of compute hosts.
+`kind=allocation` with `operation=claim` is the write that follows it in a boot.
+And `error_kind="generation_conflict"` on `dizzy.operation.errors` counts writes
+Placement refused because another one came first: some are normal under load,
+since dizzy reads the generation again and retries, and a write that loses five
+times is logged and skipped without failing the iteration.
+
+The orphan sweep is **opt-in** via `--reclaim-orphans` and off by default.
+Placement objects are global to the cloud, so the sweep deletes the providers,
+allocations, traits and resource classes of every dizzy run there, a concurrent
+one from another project included. Enable it only when no other `dizzy placement`
+command targets the cloud:
+
+```console
+$ dizzy placement monitor --scenario scenarios/placement/small.yaml --os-cloud admin --reclaim-orphans --otel
+```
+
+Left off, the loop still cleans up after each of its own iterations. One whose
+cleanup fails, or whose apply ended on a timeout, is cleaned up again, by its
+run id, before each later iteration, since Placement can complete a create after
+dizzy gave up on it.
+The monitor keeps at most 20 such runs, in memory only: a restart forgets them,
+and the monitor logs each one it drops, or still holds at shutdown, with its
+`dizzy placement cleanup --run-id <id>` command. Sweep and cleanup list every
+provider of the cloud in one request, so raise `--timeout` on a very large one.
+
 ## Monitor c5c3 orders
 
 Same cadence and shutdown semantics, against the Kubernetes namespace the
@@ -290,6 +341,7 @@ $ make devstack-osism-monitor
 $ make devstack-osism-monitor MONITOR_INTERVAL=5m MONITOR_ITERATIONS=1
 $ make devstack-osism-monitor DEVSTACK_OSISM_SERVICE=cinder
 $ make devstack-osism-monitor DEVSTACK_OSISM_SERVICE=barbican
+$ make devstack-osism-monitor DEVSTACK_OSISM_SERVICE=placement DEVSTACK_OSISM_OS_CLOUD=admin
 $ make devstack-osism-monitor DEVSTACK_OSISM_SCENARIO=scenarios/neutron/medium.yaml ARGS="--error-wait 2m"
 ```
 

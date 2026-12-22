@@ -25,7 +25,7 @@ same way.
 | Field | Type | Notes |
 |---|---|---|
 | `runID` | string | The run id; also the tag/metadata/label/name-prefix value |
-| `service` | string | `neutron`, `cinder`, `keystone`, `nova`, `glance`, `barbican`, `octavia`, `c5c3`, `horizon`, or `mix`. Omitted on older records |
+| `service` | string | `neutron`, `cinder`, `keystone`, `nova`, `glance`, `barbican`, `octavia`, `placement`, `c5c3`, `horizon`, or `mix`. Omitted on older records |
 | `scenario` | string | Scenario name |
 | `seed` | int | The seed the plan was expanded from; `0` on a `c5c3` record, whose plan has no seed |
 | `startedAt` | timestamp | RFC 3339 |
@@ -51,7 +51,7 @@ is the same whichever service produced it.
 | `kind` | string | Resource type, e.g. `network`, `volume`, `domain`, `server` |
 | `logical` | string | The plan's reference name, e.g. `net-0001` |
 | `name` | string | The applied cloud name, e.g. `dizzy-a1b2c3d4-net-0001` |
-| `id` | string | The service's UUID |
+| `id` | string | The service's UUID; for a Placement resource class or trait its name, since it has no UUID |
 | `persona` | string | `mix` only; the persona that created the resource |
 | `lane` | string | `mix` only; the background lane that created the resource. An entry carries `persona` or `lane`, never both |
 
@@ -115,6 +115,21 @@ run. A member's `logical` is
 reference, so that name is how `status` finds the pool it observes the member
 through. `cleanup` deletes the recorded listeners, pools, members, and health
 monitors only through their load balancer's cascade delete, never one by one.
+
+On a `placement apply` record the list holds the resource classes, then the
+traits, then the resource providers in plan order, where a parent precedes its
+children, then the allocations. A class or trait has the same value as `name`
+and `id`, e.g. `CUSTOM_DIZZY_A1B2C3D4_RC_0001`. A provider's `id` is the UUID
+dizzy derived from the run id and its `logical`, e.g. `rp-0001`. An allocation
+has kind `allocation`, a `logical` such as `alloc-0001`, an empty `name` and the
+UUID of its consumer, derived the same way; one entry covers everything that
+consumer claims. A claim that was skipped or never got through is not listed.
+Inventories, the traits and aggregate of a provider, and candidate queries never
+are: the first three go with their provider, and a query creates nothing. A run
+with `--resource-classes standard` lists no resource classes, because it creates
+none. On a `placement chaos` record the list holds the classes and traits first,
+since they exist from before the first churn step, and then the providers and
+allocations still live at the end of the run.
 
 On a `c5c3` record the list holds one entry per order `apply` created and did
 not delete itself, in creation order: the five orders `user`, `project`,
@@ -188,7 +203,12 @@ read-back of a payload, an ACL or a container's consumers that returned data
 that differs from what was written, and `order_error`, for an order that ended
 in ERROR. An `octavia` record, and a `mix` record whose `services` lists
 `octavia`, adds `provisioning_error`, for a load balancer that reached ERROR
-after a write.
+after a write. A `placement` record adds `generation_conflict`, for a write
+Placement refused with a 409 because another write to the same provider or
+consumer came first. It counts
+attempts: one write that loses all five is five errors. A run can end without an
+`error` and still have some, since `apply` logs a write that lost every attempt
+and goes on.
 
 A `horizon` record adds `rejected`, for a login Horizon answered with the
 login form again, and `mismatch`, for an answer with the expected status that
@@ -226,7 +246,7 @@ Present only on a run record written by `chaos`.
 |---|---|---|
 | `creates` | int | Create operations issued |
 | `deletes` | int | Delete operations issued |
-| `mutates` | int | Cinder extends, Keystone token issues and authentications with an application credential or a trust, Nova server or Glance image lifecycle mutations, Barbican read-backs of a payload, an ACL or a consumer, or Octavia admin-state toggles; omitted when zero |
+| `mutates` | int | Cinder extends, Keystone token issues and authentications with an application credential or a trust, Nova server or Glance image lifecycle mutations, Barbican read-backs of a payload, an ACL or a consumer, Octavia admin-state toggles, or Placement inventory updates and allocation-candidate queries; omitted when zero |
 | `cycles` | int | Completed create→delete cycles |
 | `popMin` | int | Minimum live population over the run |
 | `popMax` | int | Maximum live population |

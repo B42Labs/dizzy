@@ -59,7 +59,7 @@ persona's other resources.
 `dizzy:run=<id>` and `dizzy:type=image` — as Glance image tags, set atomically at
 create via the create call rather than a follow-up tag request, and the image
 list API filters on a tag server-side. Discovery is therefore a single tag query,
-the cleanest of the eight: images are one kind with no dependency ordering, so a
+the cleanest of the ten: images are one kind with no dependency ordering, so a
 bare `--run-id` reclaims everything the run created.
 
 **Barbican layers a name prefix with secret metadata.** Barbican has no tags
@@ -121,6 +121,40 @@ delete failed is still attached, stays next to its successor of the same name
 until a later delete or the teardown removes it; a lookup that finds both
 adopts the first and logs the other.
 
+**Placement lets dizzy choose the UUIDs, so the UUID is the proof.** Placement
+has no tags, no metadata and no projects. A resource provider is a row global to
+the cloud, next to the ones Nova and Neutron keep for the real hosts, and anyone
+who may create one may name it `dizzy-...`. But the client chooses the UUID of a
+provider and of a consumer, so dizzy derives both from the run id and the
+logical name, as a version 5 UUID in a namespace of its own. A provider counts
+as dizzy's own only when its name reads `dizzy-<runid>-<logical>` and its UUID
+is the one those two parts give. A provider of that name with any other UUID
+stays.
+
+Discovery reads every provider of the cloud in one listing, because the API can
+filter neither by name prefix nor page its answer. The answer therefore holds
+the names and UUIDs of all real hosts too. dizzy keeps its own and drops the
+rest without logging it, and on a very large cloud the listing may need a higher
+`--timeout`. When the listing fails, the members of the run's aggregate, whose
+UUID is derived as well, stand in for it. Cleanup then deletes their
+allocations and the providers, leaves the traits and resource classes, and exits
+non-zero with the listing error, because a provider whose run died before it
+joined the aggregate may remain.
+
+An allocation has no name. dizzy takes one from the run record when its
+consumer has the derived UUID, and one it finds on a provider of the run when
+its consumer type is `DIZZY`. It leaves a consumer of any other type alone and
+logs its UUID and type; the provider then stays too, because Placement refuses
+to delete a provider with allocations. Resource classes and traits have nothing
+but a name, `CUSTOM_DIZZY_<RUNID>_RC_NNNN` and `CUSTOM_DIZZY_<RUNID>_TR_NNNN`,
+with the run id in upper case as Placement requires. The exact form of that name
+is their whole proof. Cleanup deletes allocations, then providers from the
+deepest tree level up, then traits, then classes, the order Placement enforces.
+Inventories and the trait and aggregate associations go with their provider. A
+provider create that Placement answers 409 for a duplicate name is looked up by
+the derived UUID and adopted when the name matches, because the create whose
+answer was lost made it.
+
 **c5c3 labels its orders, and the operator owns everything else.** A c5c3 run
 creates no OpenStack resource itself. It creates custom resources of
 `c5c3.io/v1alpha1` in one Kubernetes namespace, and the c5c3-operator creates
@@ -152,10 +186,13 @@ in the answer. A user's role assignments go with the user. The sessions
 themselves carry no identifier at all; see
 [Where the stamp doesn't reach](#where-the-stamp-doesnt-reach).
 
-The seven OpenStack services converge on the same deterministic naming: a
+The eight OpenStack services converge on the same deterministic naming: a
 resource with logical name `net-0001` in run `a1b2c3d4` is called
 `dizzy-a1b2c3d4-net-0001` on the cloud. That is what makes it findable in
-Horizon, in `openstack network list`, and by prefix scan.
+Horizon, in `openstack network list`, and by prefix scan. Three kinds of
+Placement object are the exception: a resource class and a trait may hold only
+`A-Z`, `0-9` and `_` and are called `CUSTOM_DIZZY_A1B2C3D4_RC_0001` and
+`CUSTOM_DIZZY_A1B2C3D4_TR_0001`, and a consumer has a UUID but no name.
 
 A c5c3 order is named `dizzyorder-<runid>-<logical>` instead, e.g.
 `dizzyorder-a1b2c3d4-user`. The operator names the Keystone user after its
@@ -273,6 +310,23 @@ The practical consequence is a real asymmetry in the `cleanup` command:
 This is why `--run-id` exists at all: it is the recovery path for a run whose
 record was lost, and it is honest about being incomplete.
 
+For Placement the two reach the same objects, since every UUID and name follows
+from the run id. The record only saves the requests that would find the
+allocations.
+
+One case escapes a cleanup that succeeded. Placement completes a request whose
+client has gone, so a create that ran into `--timeout` can land after the
+cleanup listed the providers. An interrupt avoids this by letting the calls
+under way finish first. After a timeout, `placement apply` names the
+`cleanup --run-id` command to run once more, as `placement chaos` does when it
+could not create its classes and traits, and `placement monitor` cleans that run
+up again before its next iteration.
+
+Placement itself keeps three kinds of rows that no API call deletes, so they
+outlive every cleanup: the UUID of the run's aggregate, one for each run, the
+consumer type `DIZZY`, and the project and user of dizzy's token, which it
+stores with the first claim. None of them affects scheduling.
+
 A Horizon session is the one thing a run makes that carries no stamp: Horizon
 gives a dashboard session no name, tag or metadata, and lists no sessions.
 dizzy therefore logs out every session it opened, at the end of a journey, on
@@ -356,6 +410,20 @@ so it is safe only when no other `dizzy horizon` process uses the cloud. It
 runs only for a plan with users; a monitor of the `clouds.yaml` user creates
 nothing and sweeps nothing.
 
+Placement's sweep is opt-in via `--reclaim-orphans` as well, and here even
+separate projects do not help. Placement objects belong to no project, so the
+sweep takes the providers, allocations, traits and resource classes of every
+dizzy run on the cloud, still only those that pass the ownership check above:
+
+> **Do not run `placement monitor --reclaim-orphans` while any other
+> `dizzy placement` command runs on the same cloud, from whatever project.**
+> Two sweeping monitors delete each other's providers mid-flight.
+
+When the provider listing fails, the sweep deletes nothing and the iteration
+fails before it creates anything. Without the flag, a Placement monitor cleans
+up after its own iterations only and re-runs the cleanup of up to 20 of them
+that failed, by their run ids, as Keystone's does.
+
 Barbican has no type tag, so its sweep widens the name prefix to `dizzy-`. It
 takes containers and orders on that prefix, each secret a swept order names as
 its `secret_ref`, any other secret once its `dizzy_type=secret` metadata
@@ -402,7 +470,11 @@ exception: discovery takes two kinds of secret without a stamp. One is the
 secret that carries the name prefix, no metadata at all, and the user of
 dizzy's token as its `creator_id`. Barbican sets that field from the token
 that created the secret, so only a secret the same user created under a
-`dizzy-` name matches it. A c5c3 cleanup deletes only orders that carry the
+`dizzy-` name matches it. A Placement cleanup deletes a provider only when its
+UUID is the derived one, whatever its name says, and an allocation only when its
+consumer has the derived UUID or the type `DIZZY`, so a claim Nova made on a
+dizzy provider survives, and the cleanup fails on that provider rather than
+release it. A c5c3 cleanup deletes only orders that carry the
 run's label or are in its record, reads only the Secrets named after them, and
 sends nothing to the ControlPlane's namespace. A Horizon cleanup skips every
 user or project whose name lacks the `dizzyhorizon-` prefix, even one in the
