@@ -17,6 +17,7 @@ import (
 
 	"github.com/gophercloud/gophercloud/v2"
 	"github.com/gophercloud/gophercloud/v2/openstack/networking/v2/networks"
+	"github.com/gophercloud/gophercloud/v2/openstack/placement/v1/resourceclasses"
 )
 
 // TestNewNetworkClient_Errors exercises the failure paths that do not require a
@@ -282,7 +283,9 @@ func credentialAuth(authURL string) string {
 // version document, and the key-manager client appends v1 to it. The
 // load-balancer endpoint carries no version either, as Octavia's catalog URL
 // does not, so the fake answers Octavia's version document as well, and the
-// load-balancer client appends v2.0 to it.
+// load-balancer client appends v2.0 to it. The placement endpoint carries no
+// version, as Placement's catalog URL does not, and Placement serves its
+// resources below that URL, so the placement client appends nothing.
 type fakeCloud struct {
 	srv *httptest.Server
 
@@ -296,6 +299,9 @@ type fakeCloud struct {
 	mu            sync.Mutex
 	tokenPosts    int
 	networkTokens []string
+	// placementHeaders lists the OpenStack-API-Version header of every request
+	// below the placement endpoint, in order, "" for a request without one.
+	placementHeaders []string
 }
 
 // newFakeCloud starts a fakeCloud. Its k-th granted token is "tok-<k>", and a
@@ -317,6 +323,8 @@ func newFakeCloud(t *testing.T) *fakeCloud {
 		fc.srv.URL+"/key-manager/"))
 	catalog = append(catalog, fmt.Sprintf(`{"type":"load-balancer","endpoints":[{"interface":"public","region":"RegionOne","url":%q}]}`,
 		fc.srv.URL+"/load-balancer/"))
+	catalog = append(catalog, fmt.Sprintf(`{"type":"placement","endpoints":[{"interface":"public","region":"RegionOne","url":%q}]}`,
+		fc.srv.URL+"/placement/"))
 	token := `{"token":{"expires_at":"2030-01-01T00:00:00Z","project":{"id":"pid"},` +
 		`"user":{"id":"uid","name":"token-user","domain":{"id":"did","name":"Users"}},` +
 		`"catalog":[` + strings.Join(catalog, ",") + `]}}`
@@ -353,6 +361,22 @@ func newFakeCloud(t *testing.T) *fakeCloud {
 	mux.HandleFunc("GET /load-balancer/{$}", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = fmt.Fprint(w, `{"versions":[{"id":"v2.0","status":"SUPPORTED"},{"id":"v2.27","status":"CURRENT"}]}`)
+	})
+	// Placement answers its root with its only major version and the
+	// microversion range it supports.
+	mux.HandleFunc("GET /placement/{$}", func(w http.ResponseWriter, r *http.Request) {
+		fc.mu.Lock()
+		fc.placementHeaders = append(fc.placementHeaders, r.Header.Get("OpenStack-API-Version"))
+		fc.mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = fmt.Fprint(w, `{"versions":[{"id":"v1.0","max_version":"1.39","min_version":"1.0","status":"CURRENT","links":[{"rel":"self","href":""}]}]}`)
+	})
+	mux.HandleFunc("GET /placement/resource_classes", func(w http.ResponseWriter, r *http.Request) {
+		fc.mu.Lock()
+		fc.placementHeaders = append(fc.placementHeaders, r.Header.Get("OpenStack-API-Version"))
+		fc.mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = fmt.Fprint(w, `{"resource_classes":[]}`)
 	})
 	mux.HandleFunc("GET /network/v2.0/v2.0/networks", func(w http.ResponseWriter, r *http.Request) {
 		tok := r.Header.Get("X-Auth-Token")
@@ -429,6 +453,7 @@ func TestConstructorsEnableReauth(t *testing.T) {
 		{"NewIdentityClient", NewIdentityClient},
 		{"NewImageClient", NewImageClient},
 		{"NewKeyManagerClient", NewKeyManagerClient},
+		{"NewPlacementClient", NewPlacementClient},
 		{"NewComputeStack", computeClient},
 		{"NewLoadBalancerStack", loadBalancerClient},
 	}
@@ -483,6 +508,7 @@ func TestConstructorsUseHealthCheckedTransport(t *testing.T) {
 		{"NewIdentityClient", NewIdentityClient},
 		{"NewImageClient", NewImageClient},
 		{"NewKeyManagerClient", NewKeyManagerClient},
+		{"NewPlacementClient", NewPlacementClient},
 		{"NewComputeStack", computeClient},
 		{"NewLoadBalancerStack", loadBalancerClient},
 		{"NewPasswordIdentity", passwordIdentityClient},
@@ -549,6 +575,53 @@ func TestNewKeyManagerClientWithoutEndpoint(t *testing.T) {
 	}
 	if !strings.HasPrefix(err.Error(), "creating key manager v1 client: ") {
 		t.Errorf("error %q does not start with %q", err.Error(), "creating key manager v1 client: ")
+	}
+	var notFound *gophercloud.ErrEndpointNotFound
+	if !errors.As(err, &notFound) {
+		t.Errorf("error %v does not wrap gophercloud.ErrEndpointNotFound", err)
+	}
+}
+
+// TestNewPlacementClientPinsMicroversion asserts the placement client addresses
+// its resources at the unversioned catalog URL and pins every request to 1.38,
+// while the version probe of the constructor names no microversion.
+func TestNewPlacementClientPinsMicroversion(t *testing.T) {
+	fc := newFakeCloud(t)
+	writeClouds(t, credentialAuth(fc.authURL()))
+
+	client, err := NewPlacementClient(t.Context(), "fake")
+	if err != nil {
+		t.Fatalf("NewPlacementClient: %v", err)
+	}
+	if got, want := client.ServiceURL("resource_providers"), fc.srv.URL+"/placement/resource_providers"; got != want {
+		t.Errorf("resource providers URL = %q, want %q", got, want)
+	}
+	if _, err := resourceclasses.List(client).AllPages(t.Context()); err != nil {
+		t.Fatalf("listing resource classes: %v", err)
+	}
+	if want := []string{"", "placement 1.38"}; !slices.Equal(fc.placementHeaders, want) {
+		t.Errorf("OpenStack-API-Version headers = %q, want %q", fc.placementHeaders, want)
+	}
+}
+
+// TestNewPlacementClientWithoutEndpoint asserts a cloud whose catalog offers no
+// placement endpoint for the entry's region fails in the constructor with the
+// wrapped endpoint lookup error.
+func TestNewPlacementClientWithoutEndpoint(t *testing.T) {
+	fc := newFakeCloud(t)
+	t.Setenv("OS_REGION_NAME", "")
+	t.Setenv("OS_INTERFACE", "")
+	writeCloudsWith(t, "region_name: RegionTwo\n", credentialAuth(fc.authURL()))
+
+	client, err := NewPlacementClient(t.Context(), "fake")
+	if err == nil {
+		t.Fatalf("NewPlacementClient = %v, want an error", client)
+	}
+	if client != nil {
+		t.Errorf("expected nil client on error, got %v", client)
+	}
+	if !strings.HasPrefix(err.Error(), "creating placement v1 client: ") {
+		t.Errorf("error %q does not start with %q", err.Error(), "creating placement v1 client: ")
 	}
 	var notFound *gophercloud.ErrEndpointNotFound
 	if !errors.As(err, &notFound) {
