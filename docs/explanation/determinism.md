@@ -72,7 +72,11 @@ Determinism ends at the plan. Everything downstream of it is a real distributed
 system.
 
 **Cloud IDs.** UUIDs come from the services. Nothing in `dizzy` predicts them;
-the run record records them.
+the run record records them. Placement is the exception, since it lets the
+client choose the UUID of a provider and of a consumer. dizzy derives both from
+the run id and the logical name, so they can be computed again without the
+record. But the run id is random for every run, so two runs of one seed still get
+different UUIDs, and the plan holds none.
 
 **Completion order.** `apply` creates independent resources of the same kind
 concurrently, bounded by `--concurrency`. Which of eight parallel network creates
@@ -88,7 +92,8 @@ reaching the plan or the run record.
 
 `chaos` extends the property rather than abandoning it. Its scheduler is
 single-threaded and seeded: the sequence of decisions — how long to wait, how
-many actions to fan out, create or delete, which resource — is fully determined by
+many actions to fan out, create or delete, which resource, and for Placement
+which candidate query — is fully determined by
 `scenario + seed + chaos settings`.
 
 What is *not* deterministic is the order in which those dispatched cloud calls

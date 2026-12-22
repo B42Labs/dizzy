@@ -88,6 +88,16 @@ includes the wait until the load balancer is `ACTIVE` again, and a load
 balancer delete includes the wait until it is gone. A churn delete removes a
 single object and never cascades; the cascade is reserved for the teardown.
 
+Placement's graph has two kinds of nodes: a resource provider, parented on its
+parent in the plan's tree, and an allocation, parented on every provider it
+claims from. Here the second invariant is the service's own rule, since
+Placement answers 409 to the delete of a provider with children or allocations.
+A provider's create includes its inventories, traits and aggregate, which
+Placement guards with the provider's generation, so they are written one after
+another and a refused write reads the generation again before it is resent. The
+custom resource classes and traits are a scaffold like Keystone's domains and
+roles: `placement chaos` creates them before the churn and never churns them.
+
 ## Keeping the population honest
 
 A naive "flip a coin, create or delete" walk does one of two bad things: it
@@ -205,16 +215,20 @@ instance and the node's new one then share one cloud id. Whichever of their
 deletes comes first removes the resource, the other finds it gone, and the
 teardown deletes it at most once.
 
+A Placement provider is adopted on the same grounds. dizzy chooses its UUID, so
+the lookup after a 409 for a duplicate name reads exactly one provider, and a
+provider under that UUID with the expected name can only be this node's.
+
 ## Mutations
 
 Create and delete change the population. Some interesting operations don't.
 
 Cinder's **extend**, Keystone's **authentications**, Nova's **server lifecycle**,
-Glance's **image lifecycle**, Barbican's **read-backs**, and Octavia's
-**admin-state toggle** are modeled as *mutations*: with probability
-`resize_ratio` (or `token_ratio`, `lifecycle_ratio`, `retrieve_ratio`, or
-`update_ratio`), a churn step mutates an existing resource instead of changing
-the population. A volume is extended to its
+Glance's **image lifecycle**, Barbican's **read-backs**, Octavia's
+**admin-state toggle**, and Placement's **inventory update** are modeled as
+*mutations*: with probability `resize_ratio` (or `token_ratio`,
+`lifecycle_ratio`, `retrieve_ratio`, or `update_ratio`), a churn step mutates an
+existing resource instead of changing the population. A volume is extended to its
 plan's target; a user with a live project assignment authenticates for a scoped
 token, or dizzy authenticates with a live application credential or, as its
 trustee, with a live trust; a live server is stop/started,
@@ -226,7 +240,9 @@ read-back has its payload read back and compared byte for byte with the bytes it
 was stored with; a live ACL is read back and its users compared with the
 plan's; a live consumer is looked up in its container's consumer list. A live
 listener or member is set to `admin_state_up=false` and back to `true`, and
-each change waits until its load balancer is `ACTIVE` again.
+each change waits until its load balancer is `ACTIVE` again. A live provider the
+plan marks for it has its inventory totals changed in place, never below what
+the plan claims from it.
 
 Keystone's mutation covers three authentications: the token issue and the
 authentications with an application credential and with a trust.
@@ -254,7 +270,8 @@ extended to its planned target and not further, a grant issues one token, an
 application credential or trust is used to authenticate once, a server runs
 its planned lifecycle once, an image runs its planned lifecycle once, a secret,
 an ACL or a consumer is read back once, a listener or member is disabled and
-re-enabled once — and is re-armed when it is deleted and recreated.
+re-enabled once, a provider's inventories are updated once — and is re-armed
+when it is deleted and recreated.
 For Cinder this is what keeps a week-long soak's gigabyte consumption inside the
 envelope that the quota pre-check validated (the sum of planned final sizes),
 rather than growing without bound.
@@ -267,10 +284,37 @@ nodes, and its changes alternate (a resize goes to the other flavor, a detached
 volume or port is attached again), so its population stays inside the envelope
 however often it changes.
 
+## Queries belong to no resource
+
+A mutation needs a live node, and it runs once per lifetime. Placement's most
+important call fits neither: every Nova boot asks for allocation candidates, a
+read across all providers that belongs to none of them and that a busy cloud
+sends all the time. So the engine knows a third kind of operation, the
+**query**. With probability `query_ratio` a churn step runs one of the plan's
+queries, picked at random, and draws nothing else. It changes no population, so
+it leaves the controller above alone, but it takes a place in the fan-out and a
+concurrency slot like any other call, and a failed one counts as an error of its
+time bucket and does not fail the run.
+
+The draws come one after another: first a query, and only when none is drawn a
+mutation, and only when that is not drawn either a create or a delete. The
+mutation's probability is therefore a share of the steps a query left over. With
+`query_ratio: 0.5` and `lifecycle_ratio: 0.3`, half of the steps are queries and
+an inventory update is drawn on 15%. A provider takes one update per lifetime,
+so a draw that finds none left to update creates or deletes instead, and far
+fewer updates run.
+
+The run record counts queries under `mutates` together with the mutations. The
+metrics per kind tell them apart, `candidate_query` from `inventory`. Only
+`placement chaos` has queries. A graph without any, or a ratio of 0, takes
+nothing from the generator, so every other service keeps the schedule it had
+before queries existed.
+
 ## Determinism
 
 The scheduler is single-threaded and seeded. Every decision — the delay before
-the next tick, the fan-out for it, create-versus-delete, which node — is
+the next tick, the fan-out for it, query or mutation, create-versus-delete,
+which node — is
 determined by `scenario + seed + chaos settings`.
 
 The completion order of the dispatched calls is not, since they run concurrently

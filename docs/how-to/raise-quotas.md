@@ -9,6 +9,10 @@ are too low:
 > to compare a plan against — its image count and per-image size caps are
 > deployment configuration, not a per-project quota — so an over-limit request
 > surfaces only during the run, as a fast-failed 413.
+>
+> `placement apply` runs none either, because Placement has no quota API. What
+> limits a plan there is the capacity of its own providers, and `generate`
+> refuses a plan that claims more than they offer.
 
 ```
 error: plan exceeds project quota; raise these quotas before applying:
@@ -27,9 +31,9 @@ $ openstack quota set --networks 120 --subnets 240 --routers 30 \
     --secgroups 20 --secgroup-rules 300 --ports 400 <project>
 ```
 
-`dizzy` never raises quotas itself. Doing so would require admin credentials it
-otherwise never needs, and silently expanding a project's limits is not a
-side effect a load tester should have.
+`dizzy` never raises quotas itself. Doing so would require admin credentials,
+which none of the commands that check quotas needs otherwise, and silently
+expanding a project's limits is not a side effect a load tester should have.
 
 The Neutron quota names the pre-check reports map to `openstack quota set` as
 follows:
@@ -172,4 +176,4 @@ authorization system. It must never refuse work the cloud would have allowed.
 Keystone has no default per-resource quotas, so `keystone apply` runs a
 **privilege pre-check** in that slot instead. If it fails, the problem is your
 credentials, not a limit. See
-[Keystone's privilege model](../explanation/privilege-model.md).
+[Privilege models](../explanation/privilege-model.md).

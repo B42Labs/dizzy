@@ -4,10 +4,10 @@ A scenario-driven load and consistency tester for OpenStack control planes.
 
 `dizzy` builds large, randomized but **reproducible** workloads through the
 OpenStack APIs, records how long every operation takes and which states the
-resources reach, and cleans up after itself. It covers nine services today,
-seven of them through the OpenStack APIs. The eighth, `c5c3`, orders Keystone
+resources reach, and cleans up after itself. It covers ten services today,
+eight of them through the OpenStack APIs. The ninth, `c5c3`, orders Keystone
 resources from Cobalt Core's c5c3-operator through the Kubernetes API and
-checks the result in Keystone. The ninth, `horizon`, logs in to the Horizon
+checks the result in Keystone. The tenth, `horizon`, logs in to the Horizon
 dashboard over HTTP the way a browser does:
 
 | Namespace | Service | What it exercises |
@@ -19,6 +19,7 @@ dashboard over HTTP the way a browser does:
 | `dizzy glance` | Image | Image create + synthetic data upload, metadata/property churn, visibility transitions (private / shared / community / public), member add/accept/remove, deactivate/reactivate, delete |
 | `dizzy barbican` | Key manager | Secret store with a synthetic payload and metadata stamp, AES-256 key orders polled to ACTIVE, generic containers, secret ACLs and container consumers, byte-compared payload read-back, ACL and consumer read-back |
 | `dizzy octavia` | Load balancer | VIP networks, load balancers polled to ACTIVE after every write, TCP listeners, pools, synthetic members, TCP health monitors |
+| `dizzy placement` | Placement | Synthetic resource-provider trees with inventories, custom traits and custom resource classes, allocation-candidate queries, allocations claimed under generation checks, in-place inventory updates |
 | `dizzy c5c3` | Keystone orders | KeystoneUser, KeystoneProject, KeystoneRoleAssignment, KeystoneCatalogEntry and KeystoneApplicationCredential orders polled to Ready, a credential and a role the operator must refuse, logins with every delivered credential, a scoped token's role and catalog, repair of an edited and a deleted Secret, password and application credential rotation |
 | `dizzy horizon` | Dashboard | Login form posted with its CSRF token, page loads, project switch, logout, each response checked against what Horizon sends on success; sessions log in as the `clouds.yaml` user or as users the run creates on projects it creates |
 | `dizzy mix` | Combined | Several workload personas side by side, each in its own project, in one churn run: the CI persona (short-lived servers on one network each, with data volumes), the Gardener persona (Kubernetes-style clusters of workers in anti-affinity server groups, each worker with a data volume, replaced one at a time, with load balancers kept in front of each cluster when Octavia is opted in) and the Legacy persona (long-lived servers that are stopped and started, resized, live- and cold-migrated, and have their volumes and ports detached and re-attached until teardown), plus optional background lanes that run the Cinder, Glance, Keystone or Neutron churn next to them |
@@ -85,7 +86,7 @@ $ dizzy neutron report --run run-<id>.json                     # see the timings
 $ dizzy neutron cleanup --run run-<id>.json                    # tear it down
 ```
 
-`--scenario` takes a filesystem path, and the twenty-eight built-in profiles live under
+`--scenario` takes a filesystem path, and the thirty-one built-in profiles live under
 `scenarios/` in this repository — so clone it even if you installed a release
 binary; the container image carries them under `/usr/share/dizzy/scenarios`. The
 `small` profile fits Neutron's default per-project quotas and runs against a
@@ -130,19 +131,25 @@ matches what you are doing right now.
 - [Pressure mode](docs/explanation/pressure-mode.md)
 - [Resource identity and cleanup](docs/explanation/resource-identity.md)
 - [Combined runs](docs/explanation/combined-runs.md)
-- [Keystone's privilege model](docs/explanation/privilege-model.md)
+- [Privilege models](docs/explanation/privilege-model.md) of Keystone and Placement
 
 ## Safety
 
 - `dizzy` operates only within the project of the selected `clouds.yaml` entry,
   or, for `dizzy mix`, of the entry each persona and lane names. `dizzy c5c3`
   operates only within the one Kubernetes namespace its scenario names.
+  `dizzy placement` is the exception: Placement objects belong to no project,
+  so it creates them for the whole cloud and needs the admin role to do so. The
+  resource providers it creates offer no resource class Nova asks for, so no
+  server lands on one, unless you pass `--resource-classes standard`.
 - Every resource it creates carries a run identifier — a Neutron tag, Cinder
   metadata, a Keystone name prefix, (for Nova) server and volume metadata, (for
   Glance) an image tag, (for Barbican) a name prefix plus secret metadata, or
   for a secret whose metadata never landed the name prefix plus the token's
   user as its creator,
   (for Octavia) a tag on every load balancer object and VIP network,
+  (for Placement) a provider and consumer UUID derived from the run id, or the
+  name prefix `CUSTOM_DIZZY_` on every resource class and trait,
   (for Horizon) the name prefix `dizzyhorizon-` on every user and project it
   creates, plus the tags `dizzyhorizon:run` and `dizzyhorizon:type` on every
   project, or
@@ -158,7 +165,10 @@ matches what you are doing right now.
 One exception is worth knowing before you run `monitor`: its pre-flight sweep
 reclaims **any** `dizzy`-tagged resource in the project, not just its own. Do not
 run two `dizzy` processes against the same project concurrently, or, for
-`dizzy c5c3`, against the same Kubernetes namespace. The details are in
+`dizzy c5c3`, against the same Kubernetes namespace. `dizzy placement monitor`
+sweeps only with `--reclaim-orphans`, and then the whole cloud: it tears down a
+concurrent `dizzy placement` run even when that run uses another project. The
+details are in
 [Resource identity and cleanup](docs/explanation/resource-identity.md).
 
 ## Development

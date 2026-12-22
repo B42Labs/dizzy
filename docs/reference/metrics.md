@@ -7,14 +7,16 @@ returned" to "status == expected" is recorded separately as **time-to-ready**,
 measured by polling with backoff.
 
 A call that the service refuses because the change it asked for is already in
-place records as a success. dizzy confirms this in fourteen cases: a port or
+place records as a success. dizzy confirms this in fifteen cases: a port or
 volume attach whose follow-up read finds the attachment on the server; a stop,
 start, resize, confirm-resize, live migration or cold migration whose 409 names
 the state the call asked for; a Cinder extend refused because the volume
-already has the size; and a Keystone user, project, domain, role or
+already has the size; a Keystone user, project, domain, role or
 application credential create whose 409 a lookup confirms as this run's
-resource of that name. The `already ...; treating ... as success` log line is
-then the only trace of the refusal; for a Keystone create it reads
+resource of that name; and a Placement resource provider create whose 409 a
+lookup confirms by the provider's derived UUID and name. The
+`already ...; treating ... as success` log line is then the only trace of the
+refusal; for a Keystone or Placement create it reads
 `already created; treating a refused create as success`. A 409 or 400 that
 dizzy does not confirm keeps its `http_409` or `http_400`.
 
@@ -250,7 +252,7 @@ These identify one installation across time.
 | `service.version` | The build version |
 | `cloud` | The `--os-cloud` name; for a `mix` persona or lane, the `clouds.yaml` entry it authenticated with; for `c5c3`, the `--os-cloud` or `$OS_CLOUD` name, whose entry replaced the delivered Keystone endpoint, and absent when neither is set |
 | `scenario` | The scenario name; for a `mix` lane, the name of its plan, e.g. `small/keystone` |
-| `service` | `neutron`, `cinder`, `keystone`, `nova`, `glance`, `barbican`, `octavia`, `c5c3`, `horizon`, or `mix` |
+| `service` | `neutron`, `cinder`, `keystone`, `nova`, `glance`, `barbican`, `octavia`, `placement`, `c5c3`, `horizon`, or `mix` |
 | `persona` | `mix` only; the persona name, `ci`, `gardener` or `legacy` |
 | `lane` | `mix` only; the background lane name, `cinder`, `glance`, `keystone` or `neutron`. A resource carries `persona` or `lane`, never both |
 
@@ -262,8 +264,8 @@ churns.
 `service` is a bespoke attribute, deliberately distinct from the semantic
 `service.name`. It keeps the iteration-level series — which carry no `kind` — 
 apart when a Neutron, a Cinder, a Keystone, a Nova, a Glance, a Barbican, an
-Octavia, a c5c3, and a Horizon monitor feed the same backend. It mirrors the run record's
-`service` field.
+Octavia, a Placement, a c5c3, and a Horizon monitor feed the same backend. It
+mirrors the run record's `service` field.
 
 ### Instruments
 
@@ -276,7 +278,7 @@ Octavia, a c5c3, and a Horizon monitor feed the same backend. It mirrors the run
 | `dizzy.iteration.operations` | counter | | `result` |
 | `dizzy.iterations` | counter | | `outcome` |
 
-All nine services share this schema; no service adds an instrument.
+All ten services share this schema; no service adds an instrument.
 
 ### Attribute values
 
@@ -284,11 +286,11 @@ Every value set is bounded.
 
 | Attribute | Values |
 |---|---|
-| `kind` | **neutron:** `address-scope`, `subnet-pool`, `network`, `subnet`, `router`, `router-interface`, `security-group`, `security-group-rule`, `port`, `floating-ip` — **cinder:** `volume`, `snapshot` — **keystone:** `domain`, `project`, `user`, `role`, `implied_role` (an implied-role rule), `role_assignment`, `token`, `application_credential`, `trust`, and for `keystone pressure` also `probe`, `bad_token` and `propagation` (a request to Nova, Neutron, Cinder or Glance) and, on `dizzy.resource.time_to_ready` only, `revocation` (the propagation delay) — **nova:** `server`, `network`, `subnet`, `port`, `volume`, `server_group` (only the `mix` Gardener persona creates server groups) — **glance:** `image`; **barbican:** `secret` (a stored secret and the secret an order generates alike), `order`, `container`, `acl` (a secret's read ACL), `consumer` (a container consumer) — **octavia:** `loadbalancer`, `listener`, `pool`, `member`, `healthmonitor`, `network`, `subnet`; the `mix` Gardener persona records `loadbalancer`, `listener`, `pool`, `member` and `healthmonitor` when Octavia is opted in with `services: [octavia]`, plus `port` and `subnet` samples of operation `list` from the address lookups of its member and load balancer creates — **c5c3:** `keystone_user`, `keystone_project`, `keystone_role_assignment`, `keystone_catalog_entry`, `keystone_application_credential` (the five order kinds), `secret` (a Secret the operator delivered beside an order) — **horizon:** `login_page`, `login`, `page_<name>` (one per scenario page, e.g. `page_api_access`), `switch`, `switch_landing` (the page loaded after a switch), `logout`, and for the users and projects a run creates `project`, `user`, `role_assignment`; `session` (a whole login, from the load of the form until the POST answered) on `dizzy.resource.time_to_ready` only |
-| `operation` | `create`, `delete`, `get`, `list`, `tag`, `attach`, `detach`, `extend` (cinder resize), `update` (keystone domain disable-before-delete; glance property churn; barbican secret metadata stamp; octavia listener and member admin-state toggle; c5c3 raise of an order's password or credential generation, and edit of a delivered Secret), `validate`, `revoke` (keystone token validation and revocation in `keystone pressure`; c5c3 records its check of a scoped token's role and catalog as `validate`), `authenticate` (keystone authentication with an application credential or a trust; c5c3 login with a delivered credential), `finalize` (c5c3: from the return of a delete until the order is gone, and under `kind=secret` until the garbage collector removed a deleted order's delivered Secret, with `error.kind=mismatch` when the Secret is still present at the deadline), `rotate` (c5c3: from the raised generation until the new credential is delivered), `repair` (c5c3: from the edit or delete of a Secret until the operator restored it), `reject` (c5c3: a login that must fail), `refuse` (c5c3: from the create of an order until it reports the expected refusal reason), `stop`, `start`, `reboot`, `resize`, `confirm-resize`, `live-migrate`, `cold-migrate` (nova server lifecycle; `cold-migrate` only for the `mix` Legacy persona), `upload`, `visibility`, `deactivate`, `reactivate`, `member-add`, `member-accept`, `member-remove` (glance image lifecycle), `download` (barbican payload read-back), `switch` and `logout` (horizon project switch and logout; a horizon login records as `authenticate` and a page load as `get`), `nova`, `neutron`, `cinder`, `glance` (the service a `probe`, `bad_token` or `propagation` request went to; `keystone pressure` only) |
+| `kind` | **neutron:** `address-scope`, `subnet-pool`, `network`, `subnet`, `router`, `router-interface`, `security-group`, `security-group-rule`, `port`, `floating-ip` — **cinder:** `volume`, `snapshot` — **keystone:** `domain`, `project`, `user`, `role`, `implied_role` (an implied-role rule), `role_assignment`, `token`, `application_credential`, `trust`, and for `keystone pressure` also `probe`, `bad_token` and `propagation` (a request to Nova, Neutron, Cinder or Glance) and, on `dizzy.resource.time_to_ready` only, `revocation` (the propagation delay) — **nova:** `server`, `network`, `subnet`, `port`, `volume`, `server_group` (only the `mix` Gardener persona creates server groups) — **glance:** `image`; **barbican:** `secret` (a stored secret and the secret an order generates alike), `order`, `container`, `acl` (a secret's read ACL), `consumer` (a container consumer) — **octavia:** `loadbalancer`, `listener`, `pool`, `member`, `healthmonitor`, `network`, `subnet`; the `mix` Gardener persona records `loadbalancer`, `listener`, `pool`, `member` and `healthmonitor` when Octavia is opted in with `services: [octavia]`, plus `port` and `subnet` samples of operation `list` from the address lookups of its member and load balancer creates — **placement:** `resource_class`, `trait`, `resource_provider`, `inventory` (all inventories of one provider, or one of them for an update), `allocation` (everything one consumer claims), `candidate_query` (one `GET /allocation_candidates`) — **c5c3:** `keystone_user`, `keystone_project`, `keystone_role_assignment`, `keystone_catalog_entry`, `keystone_application_credential` (the five order kinds), `secret` (a Secret the operator delivered beside an order) — **horizon:** `login_page`, `login`, `page_<name>` (one per scenario page, e.g. `page_api_access`), `switch`, `switch_landing` (the page loaded after a switch), `logout`, and for the users and projects a run creates `project`, `user`, `role_assignment`; `session` (a whole login, from the load of the form until the POST answered) on `dizzy.resource.time_to_ready` only |
+| `operation` | `create`, `delete`, `get`, `list`, `tag`, `attach`, `detach`, `extend` (cinder resize), `update` (keystone domain disable-before-delete; glance property churn; barbican secret metadata stamp; octavia listener and member admin-state toggle; placement change of an inventory's total; c5c3 raise of an order's password or credential generation, and edit of a delivered Secret), `validate`, `revoke` (keystone token validation and revocation in `keystone pressure`; c5c3 records its check of a scoped token's role and catalog as `validate`), `authenticate` (keystone authentication with an application credential or a trust; c5c3 login with a delivered credential), `finalize` (c5c3: from the return of a delete until the order is gone, and under `kind=secret` until the garbage collector removed a deleted order's delivered Secret, with `error.kind=mismatch` when the Secret is still present at the deadline), `rotate` (c5c3: from the raised generation until the new credential is delivered), `repair` (c5c3: from the edit or delete of a Secret until the operator restored it), `reject` (c5c3: a login that must fail), `refuse` (c5c3: from the create of an order until it reports the expected refusal reason), `stop`, `start`, `reboot`, `resize`, `confirm-resize`, `live-migrate`, `cold-migrate` (nova server lifecycle; `cold-migrate` only for the `mix` Legacy persona), `upload`, `visibility`, `deactivate`, `reactivate`, `member-add`, `member-accept`, `member-remove` (glance image lifecycle), `download` (barbican payload read-back), `associate` (placement write of a provider's traits, under `trait`, and of its aggregate, under `resource_provider`), `query` (placement allocation-candidate query), `claim` (placement write of one consumer's allocations), `switch` and `logout` (horizon project switch and logout; a horizon login records as `authenticate` and a page load as `get`), `nova`, `neutron`, `cinder`, `glance` (the service a `probe`, `bad_token` or `propagation` request went to; `keystone pressure` only) |
 | `outcome` | `success`, `error`, `timeout` for an operation; `success`, `timeout` for time-to-ready, where `timeout` under `kind=revocation` is a propagation probe that reached its ceiling; `success`, `failure` for an iteration |
 | `result` | `attempted`, `succeeded`, `failed` |
-| `error.kind` | `quota`, `timeout`, `canceled`, `other`, `http_<status>` for the statuses the service returns, `http_other` for the rest, `accepted` for a `bad_token` request that a service answered with a 2xx, `mismatch` for a barbican read-back of a payload, an ACL or a container's consumers that returned data that differs from what was written, `order_error` for a barbican order that ended in ERROR, `provisioning_error` for an octavia load balancer that reached ERROR. c5c3 adds `refused` for an order whose condition carries a reason the operator does not retry, such as `NamespaceNotAssigned` or `RoleNotAllowed`, and gives `mismatch` and `accepted` a meaning of their own: `mismatch` for a delivered credential that Keystone rejects while its order is ready, an application credential token scoped to another project than the ordered one, a delivered document gophercloud cannot read, a scoped token without the role or a catalog without the entry, a Secret that still carries the old credential after a rotation or is still missing when the rotation's wait ends, a ready order's Secret that is missing or unreadable, a refusal order that turned ready or reported another reason, and a Secret still present after its order is gone; `accepted` for a login that had to fail and got a token. horizon adds `rejected` for a login Horizon answered with the login form again, and gives `mismatch` a meaning of its own: a login form without its CSRF token or region, a login redirected into `/auth/` or without a session cookie, a switch that did not land where it was sent or left the session in another project, a landing page that reports the switch failed, and a logout without a CSRF cookie or that did not lead back to the login page; its `http_<status>` values include `http_302` for a page that redirected and `http_405` |
+| `error.kind` | `quota`, `timeout`, `canceled`, `other`, `http_<status>` for the statuses the service returns, `http_other` for the rest, `accepted` for a `bad_token` request that a service answered with a 2xx, `mismatch` for a barbican read-back of a payload, an ACL or a container's consumers that returned data that differs from what was written, `order_error` for a barbican order that ended in ERROR, `provisioning_error` for an octavia load balancer that reached ERROR, `generation_conflict` for a placement write refused with a 409 because another write came first. c5c3 adds `refused` for an order whose condition carries a reason the operator does not retry, such as `NamespaceNotAssigned` or `RoleNotAllowed`, and gives `mismatch` and `accepted` a meaning of their own: `mismatch` for a delivered credential that Keystone rejects while its order is ready, an application credential token scoped to another project than the ordered one, a delivered document gophercloud cannot read, a scoped token without the role or a catalog without the entry, a Secret that still carries the old credential after a rotation or is still missing when the rotation's wait ends, a ready order's Secret that is missing or unreadable, a refusal order that turned ready or reported another reason, and a Secret still present after its order is gone; `accepted` for a login that had to fail and got a token. horizon adds `rejected` for a login Horizon answered with the login form again, and gives `mismatch` a meaning of its own: a login form without its CSRF token or region, a login redirected into `/auth/` or without a session cookie, a switch that did not land where it was sent or left the session in another project, a landing page that reports the switch failed, and a logout without a CSRF cookie or that did not lead back to the login page; its `http_<status>` values include `http_302` for a page that redirected and `http_405` |
 
 > **Cardinality rule.** Run IDs, resource IDs, and resource names are **never**
 > metric attributes. They live in the run records and the logs.
@@ -377,6 +379,22 @@ failed `<kind>`/`get` under the written kind with
 `error.kind=provisioning_error`, after the churn delete of a listener, pool,
 member, or health monitor too. The VIP networks record their time-to-ready
 under `kind=network`, as Nova's companion networks do.
+
+Placement records no `dizzy.resource.time_to_ready`: every write is complete
+when the API answers, and nothing is polled. Three series carry the picture
+instead. `candidate_query`/`query` is the request every Nova boot starts with,
+and a query that finds no candidate is a success. `allocation`/`claim` is the
+write that follows it in a boot. `error.kind=generation_conflict` counts
+refused attempts, not failed operations: a write that loses a race reads the
+generation again, which records as `resource_provider`/`get` or
+`allocation`/`get`, and is resent up to four times. Placement itself retries a
+claim that loses a race on a provider (`allocation_conflict_retry_count`, 10 by
+default) before it answers 409, so a claim counts here only once it lost all of
+those. Placement's other 409s, such
+as the delete of a provider that still has allocations or a claim for more than
+a provider has left, stay `http_409` and are not retried. The deletes of cleanup
+and churn record as `delete` under the kind they delete, and cleanup's listings
+as `list` under `resource_provider`, `allocation`, `trait` and `resource_class`.
 
 c5c3 records `dizzy.resource.time_to_ready` under the five order kinds, for
 the wait from the return of an order's create until the order is `Ready` at

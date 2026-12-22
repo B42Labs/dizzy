@@ -1,8 +1,8 @@
 # CLI reference
 
 A single binary, `dizzy`, with one command namespace per OpenStack service:
-`neutron`, `cinder`, `keystone`, `nova`, `glance`, `barbican`, and `octavia`.
-Each of them offers the same verbs.
+`neutron`, `cinder`, `keystone`, `nova`, `glance`, `barbican`, `octavia`, and
+`placement`. Each of them offers the same verbs.
 
 | Verb | Touches the API | Purpose |
 |---|---|---|
@@ -20,16 +20,16 @@ stub that returns "not implemented yet").
 `keystone` additionally has `pressure`, a closed-loop load on Keystone's token
 validation, revocation and role listings; see [`pressure`](#pressure).
 
-An eighth namespace, `mix`, runs several workload personas side by side in one
+A ninth namespace, `mix`, runs several workload personas side by side in one
 churn run. It has its own subset of the verbs; see
 [The `mix` namespace](#the-mix-namespace).
 
-A ninth namespace, `c5c3`, orders Keystone resources from Cobalt Core's
+A tenth namespace, `c5c3`, orders Keystone resources from Cobalt Core's
 c5c3-operator as Kubernetes custom resources and checks in Keystone what the
 operator made of them. It has six of the verbs, all but `chaos`; see
 [The `c5c3` namespace](#the-c5c3-namespace).
 
-A tenth namespace, `horizon`, logs in to the Horizon dashboard the way a
+An eleventh namespace, `horizon`, logs in to the Horizon dashboard the way a
 browser does, loads pages, switches project and logs out, and checks every
 response. It has all seven verbs and takes `--horizon-url`; see
 [The `horizon` namespace](#the-horizon-namespace).
@@ -134,7 +134,7 @@ Common flags:
 | Flag | Description |
 |---|---|
 | `--dry-run` | Validate the scenario and print the plan summary without making API calls |
-| `--keep-on-abort` | On interrupt, leave created resources in place and print the cleanup hint instead of tearing them down |
+| `--keep-on-abort` | On interrupt, leave created resources in place and print the cleanup hint instead of tearing them down. For `placement` after a failed apply too |
 
 Namespace-specific flags:
 
@@ -145,19 +145,22 @@ Namespace-specific flags:
 | `--privilege auto\|admin\|domain-manager` | `keystone` | Privilege tier; default `auto` (detect) |
 | `--domain <name>` | `keystone` | In-scope domain for domain-manager mode (default: the token's domain; ignored in admin mode) |
 | `--roles <csv>` | `keystone` | Existing roles to reuse in domain-manager mode (default `member,reader`; ignored in admin mode) |
+| `--privilege auto\|admin` | `placement` | What a denied privilege pre-check does: `auto`, the default, stops the run; `admin` warns and goes on |
+| `--resource-classes custom\|standard` | `placement` | `custom`, the default, gives the providers resource classes of dizzy's own. `standard` maps the plan's classes to `VCPU`, `MEMORY_MB` and `DISK_GB`, and Nova can then schedule real servers onto them; lab clouds only |
 | `--horizon-url <url>` | `horizon` | Base URL of the Horizon dashboard, including its `WEBROOT` path if any; required without `--dry-run` |
 
 `neutron apply`, `cinder apply`, `nova apply`, `barbican apply`, and
 `octavia apply` run a read-only **quota pre-check** against the expanded plan
 and abort with an itemized message before creating anything if the quotas are
 insufficient.
-`keystone apply` runs a read-only **privilege pre-check** instead, since
-Keystone has no default per-resource quotas. `glance apply` runs **no**
+`keystone apply` and `placement apply` run a read-only **privilege pre-check**
+instead, since Keystone has no default per-resource quotas and Placement no
+quotas at all. `glance apply` runs **no**
 pre-check: Glance exposes no project-quota API (its image count and size caps
 are deployment config), so an over-limit request surfaces as a fast-failed 413
 during the run rather than being caught up front. See
 [Deal with the quota pre-check](../how-to/raise-quotas.md)
-and [Keystone's privilege model](../explanation/privilege-model.md).
+and [Privilege models](../explanation/privilege-model.md).
 `horizon apply` runs no pre-check of its own: it authenticates the
 `clouds.yaml` entry at Keystone before its first dashboard request, see
 [The `horizon` namespace](#the-horizon-namespace).
@@ -255,11 +258,56 @@ fails as `http_403`. Each amphora load balancer boots one VM, two in an
 `ACTIVE_STANDBY` topology, so the `large` profile's 15 load balancers hold 15
 to 30 amphorae until cleanup.
 
+`placement apply` builds a forest of synthetic resource providers and runs what
+Nova asks of Placement against it, in six stages in order. It creates the custom
+resource classes and traits. It creates the providers, one tree level after the
+other. It gives each provider its inventories, its traits and the run's
+aggregate, one write after another, since each needs the generation the previous
+one returned. It sends the `GET /allocation_candidates` queries. It claims each
+allocation with one `PUT /allocations/{consumer}`. Last, it changes the
+inventory totals the plan marks, in place and under the claims. Independent
+work of a stage runs up to `--concurrency` at a time.
+
+> **Placement objects are global to the cloud.** They belong to no project, and
+> every provider sits next to the ones Nova and Neutron keep. With the default
+> `--resource-classes custom` no provider offers a class a server asks for, so
+> Nova never picks one. `--resource-classes standard` gives up that guarantee
+> until cleanup and logs a warning first. Run it only on a cloud that schedules
+> nothing you care about.
+
+A write that carries a stale generation is refused with a 409. dizzy reads the
+generation again and resends, up to five attempts, and counts each refusal as
+`generation_conflict`. A write that loses all five is a measurement and not a
+failure: the run logs
+`generation conflict on every attempt; going on without this write` and exits 0.
+A provider left without inventories this way takes no claim and no update, and
+each claim on it is skipped with a warning. Any other error stops the run.
+
+With `standard`, a query or a claim asks for real classes, and dizzy adds
+`member_of` with the run's aggregate to every query, so no real host answers
+one. The plan may then hold at most three resource classes, so the `large`
+profile needs `--set resources.resource_classes=3`.
+
+The command needs microversion 1.38 (Xena) and a project-scoped token with the
+`admin` role, or `service` where the cloud's policy grants it as much. It checks
+all three before the first write; see
+[Privilege models](../explanation/privilege-model.md#placement-one-role-no-tiers).
+
 **On interrupt.** SIGINT/SIGTERM writes the run record first, then tears the
 partial topology down in reverse dependency order, logs the deletion count, and
 exits non-zero naming the run id. A second signal aborts hard, leaving the record
 for a manual `cleanup`. `--keep-on-abort` skips the teardown. A *successful*
 apply always keeps its resources — that is the point of the run record.
+
+An apply that *fails* keeps what it created for inspection, and the run record
+lists it. `placement apply` is the exception: it tears down after a failure as
+it does on an interrupt, because what it leaves behind is visible to the whole
+cloud. `--keep-on-abort` switches both teardowns off. On an interrupt it starts
+no new call and lets those under way finish, each within `--timeout`, before it
+tears down, because Placement completes a request whose client has gone. A
+create that ran into `--timeout` can still land later for the same reason, so
+the error then ends with the `placement cleanup --run-id <id>` command to run
+once more.
 
 ## `chaos`
 
@@ -296,9 +344,12 @@ Namespace-specific:
 | `--lifecycle-ratio <float>` | `glance` | `0.3` | Probability per churn step of mutating a live image (deactivate/reactivate, visibility flip, member add/remove, or metadata churn); `0` disables |
 | `--retrieve-ratio <float>` | `barbican` | `0.3` | Probability per churn step of one read-back: the payload of a live stored secret the plan marks for read-back, byte-compared; the ACL of a live secret; or a live consumer in its container's list; `0` disables all three |
 | `--update-ratio <float>` | `octavia` | `0.3` | Probability per churn step of setting a live listener or member to `admin_state_up=false` and back to `true`; `0` disables |
+| `--query-ratio <float>` | `placement` | `0.5` | Probability per churn step of one allocation-candidate query; `0` disables |
+| `--lifecycle-ratio <float>` | `placement` | `0.3` | Probability per churn step that sends no query of changing the inventory totals of a live provider in place; `0` disables |
 | `--browse-ratio <float>` | `horizon` | `0.3` | Probability per churn step that a live session browses: loads its pages and switches project as its plan says, at most once per login; `0` disables |
 | `--horizon-url <url>` | `horizon` | | As for `apply`; required |
 | `--privilege`, `--domain`, `--roles` | `keystone` | | As for `apply` |
+| `--privilege` | `placement` | `auto` | As for `apply` |
 
 `barbican chaos` churns stored secrets, containers, ACLs and consumers and
 never touches the plan's orders. A container is created only while the secrets
@@ -354,6 +405,27 @@ networks by tag; listeners, pools, members, and health monitors cannot outlive
 the cascade of their load balancer. Run an amphora provider with
 `--timeout 5m`, as for `apply`: every time the churn creates a load balancer
 again, the provider boots a new amphora VM.
+
+`placement chaos` churns resource providers and allocations. A provider is
+created, with its inventories, traits and aggregate, only while its parent is
+live, and an allocation only while every provider it claims from is; a provider
+is deleted only once its children and allocations are gone, which is Placement's
+own rule. The custom resource classes and traits are created before the churn
+starts and deleted by the teardown. If that fails, the run tears down what it
+created and exits non-zero without a run record.
+
+Each churn step first draws a query with probability `--query-ratio`. Only a
+step that draws none can update a provider, with probability
+`--lifecycle-ratio`, and only a step that does neither creates or deletes. With
+the defaults half of the steps are queries and an update is drawn on 15%. A
+provider is updated at most once per lifetime, so a draw that finds none left to
+update creates or deletes instead, and far fewer steps end up as updates. A
+query belongs to no resource, so it runs even while the population is empty and
+finds nothing. An update moves each planned inventory of a provider to its
+second total, never below what the plan claims from it. The churn
+always uses dizzy's own resource classes; `--resource-classes` exists on `apply`
+alone. Do not run it while a `placement monitor --reclaim-orphans` runs on the
+same cloud, from whatever project.
 
 By default a churn run tears its resources down at the end **or when
 interrupted**, then runs a leak check. `--no-cleanup` is the single opt-out,
@@ -848,6 +920,8 @@ Namespace-specific:
 | `--reclaim-orphans` | `keystone` | Before each iteration, delete leftover `dizzy-` identity resources across **all** tester runs cloud-wide (off by default) |
 | `--cleanup-retry-budget <duration>` | `keystone` | How long one iteration's cleanup retries list and delete calls that fail with a 5xx, 429, timeout, or connection error (default `5m`); `0` makes one attempt per call |
 | `--privilege`, `--domain`, `--roles` | `keystone` | As for `apply` |
+| `--reclaim-orphans` | `placement` | Before each iteration, delete the providers, allocations, traits and resource classes of **every** dizzy run on the cloud (off by default) |
+| `--privilege` | `placement` | As for `apply` |
 | `--reclaim-orphans` | `horizon` | Before each iteration of a plan with users, delete the `dizzyhorizon-` users and projects of **every** run on the cloud (off by default) |
 | `--horizon-url <url>` | `horizon` | As for `apply`; required |
 
@@ -873,7 +947,9 @@ across iterations. To broaden coverage, run several monitors with different
 > because an admin token lists cloud-wide it is only safe when no other `dizzy`
 > process targets the cloud at all. For `horizon` the sweep is opt-in via
 > `--reclaim-orphans` too, runs only for a plan with users, and is safe only
-> when no other `dizzy horizon` process uses the cloud. For `c5c3` the sweep
+> when no other `dizzy horizon` process uses the cloud. For `placement` it is
+> opt-in as well, and with it no other `dizzy placement` command may run on the
+> cloud, not even in another project. For `c5c3` the sweep
 > is always on and takes every dizzy order in the Kubernetes namespace, so run
 > one `dizzy` process per namespace.
 
@@ -924,6 +1000,19 @@ example, fails every sweep until that run is cleaned up through its own
 namespace. An amphora load balancer takes one to two minutes to build, so run
 an amphora provider with `--timeout 5m`.
 
+`placement monitor` checks the microversion and the privilege once at startup,
+where a failure exits before the first iteration. Without `--reclaim-orphans` it
+touches only what its own iterations created, so several monitors can share a
+cloud. With it, the sweep lists every provider of the cloud and deletes those
+whose name and UUID both prove a dizzy run made them, then the traits and
+classes of the exact form dizzy names them in. When the provider listing fails,
+the sweep deletes nothing and the iteration fails before it creates anything. An
+iteration whose cleanup fails, or whose apply ended on a timeout, is cleaned up
+again by its run id before each later one, at most 20 of them, in memory only.
+The `iteration complete` log line carries how many are pending, and each one
+dropped or still pending at shutdown is logged with its
+`dizzy placement cleanup --run-id <id>` command.
+
 **On interrupt.** SIGINT/SIGTERM stops the loop, tears the current iteration
 down on a context that survives the signal, flushes the metrics exporter, and
 exits. A second signal aborts hard.
@@ -939,7 +1028,7 @@ Re-queries the current state of a run's resources from the API.
 ## `report`
 
 Renders metrics from a run record. Never touches the API. The same command
-builder backs all ten namespaces, so `dizzy cinder report` and
+builder backs all eleven namespaces, so `dizzy cinder report` and
 `dizzy neutron report` are the same code.
 
 | Flag | Default | Description |
@@ -1144,6 +1233,18 @@ Discovery differs per service, and so does what `--run-id` alone can reach:
   create: cleanup stops with an error that says so and never deletes a port.
   Everything an Octavia run creates carries the tag, so a bare `--run-id`
   reaches all of it.
+- **placement**: every UUID and name follows from the run id, so `--run` and a
+  bare `--run-id` reach the same objects. Providers are found in a listing of
+  every provider of the cloud, by a `dizzy-<runid>-` name whose UUID is the one
+  derived from it; a provider of such a name with another UUID stays.
+  Allocations are found on those providers by their consumer type `DIZZY`, and
+  one of any other type stays, with a warning that names its UUID and type.
+  Placement then refuses the provider's delete with HTTP 409, and the command
+  fails with it. Allocations go first, then the providers from the deepest tree
+  level up, then the traits, then the resource classes. When the provider
+  listing fails, the command deletes the members of the run's aggregate instead,
+  leaves the traits and classes, and exits non-zero with the listing error. A
+  run id that is not 8 lowercase hex characters is refused before any listing.
 - **c5c3**: orders are found by the `dizzy/run=<id>` label in one Kubernetes
   namespace, with the run record's created list as a fallback, and deleted
   kind by kind in the order the operator's holds require. A bare `--run-id`

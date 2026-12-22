@@ -1,9 +1,13 @@
-# Keystone's privilege model
+# Privilege models
 
 Neutron and Cinder run entirely inside one ordinary project. Give `dizzy` a
 `clouds.yaml` entry with a member role and it works.
 
-Keystone cannot. Its operations are policy-gated, and the policy differs by
+Keystone and Placement cannot. Placement knows one kind of caller that may use
+it at all, and [its section](#placement-one-role-no-tiers) at the end of this
+page is short. Everything before it is about Keystone.
+
+Keystone's operations are policy-gated, and the policy differs by
 operation: creating a domain is admin-only, creating a user is not. A tool that
 just started calling APIs would discover this as a wall of 403s halfway through a
 run, having already created half a topology.
@@ -221,3 +225,32 @@ metrics at all.
 
 See [Resource identity and cleanup](resource-identity.md) for how the name prefix
 bounds what teardown can touch.
+
+## Placement: one role, no tiers
+
+Placement is an internal API that Nova and Neutron call with their service
+users. Its default policy grants every operation dizzy needs to the `admin`
+role. Placement 16.0.0 grants them to the `service` role as well, which an older
+release or a changed policy may not. A project member is denied even the
+listings. There is nothing to bind a plan onto and no smaller tier to fall back
+to: either the token may do everything a run needs or the run cannot start.
+
+`placement apply`, `chaos` and `monitor` therefore run two read-only checks
+before the first write, and `monitor` runs them once at startup:
+
+1. **Microversion.** dizzy pins microversion 1.38, the first that lets a claim
+   carry a consumer type. A cloud older than Xena does not offer it and is
+   refused, whatever `--privilege` says, because no override can make an old
+   Placement understand the requests:
+   `placement supports microversions 1.0 to 1.37, dizzy placement needs 1.38 (Xena or newer)`.
+2. **Privilege.** dizzy lists the providers named `dizzy-precheck`, which matches
+   nothing. With `--privilege auto`, the default, a 403 stops the run and names
+   the two roles. With `--privilege admin` it is a warning, and the run goes on
+   until the first write Placement denies. That fails an `apply` or `chaos`; a
+   `monitor` logs the failed iteration and tries again.
+
+A token must also name a project and a user, because Placement stores both with
+every claim. An unscoped token is refused before the first write as well.
+
+`status` and `cleanup` run no pre-check. They need the same role, and a denied
+request fails them with Placement's own answer.
