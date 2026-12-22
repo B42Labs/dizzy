@@ -294,6 +294,36 @@ On an OVN provider, set `personas.gardener.octavia.provider=ovn` and leave
 and health monitors the persona keeps, and its teardown deletes the load
 balancers before the cluster networks.
 
+To make Octavia read certificates from Barbican during the soak, opt in to both
+services. Half of the persona's load balancers, rounded up, then terminate TLS
+on port 443 with a self-signed certificate the run stores in Barbican;
+`--set personas.gardener.octavia.tls_share=1` does so on all of them:
+
+```console
+$ dizzy mix chaos --scenario scenarios/mix/small.yaml --os-cloud soak \
+    --set personas.ci.cloud=tenant-ci --set personas.gardener.cloud=tenant-gardener \
+    --set personas.legacy.cloud=tenant-legacy \
+    --set services=octavia,barbican --set personas.gardener.octavia.provider=amphora \
+    --timeout 5m
+```
+
+The Gardener persona's cloud then also needs a key-manager endpoint, and its user
+a role that Barbican's policy allows to create secrets: `creator` or `admin`
+under the legacy policy, `member` once the secure-RBAC defaults are enforced.
+Without one, the store fails as `http_403`, and the run goes on without the TLS
+listener. The create and the time-to-ready of the TLS listener record under
+`tls_listener`, next to those of the TCP listeners under `listener`.
+
+When the create of the TLS listener fails with `http_400`, Octavia most likely
+could not read the certificate. Ask the cloud's operator for the Keystone user
+ID of Octavia's service user, not its name, and let dizzy grant it read access
+with `--set personas.gardener.octavia.service_user=<user id>`.
+
+The OVN provider terminates no TLS. There the run logs
+`TLS listener skipped: the load balancer's provider does not terminate TLS` for
+each such load balancer, keeps its listener on port 80 and goes on without the
+one on port 443, so the same command works on both kinds of cloud.
+
 The Legacy persona's servers stay for the whole run and are stopped and
 started, resized between `flavor` and `resize_flavor`, and live- and
 cold-migrated; their volumes and ports are detached and attached again. The

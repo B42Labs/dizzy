@@ -35,7 +35,7 @@ same way.
 | `metrics` | object | Aggregate metrics; see below |
 | `volumeType` | string | Cinder only; the resolved volume type, for provenance |
 | `chaos` | object | Churn runs only; see below. Absent on a `mix` record, whose personas and lanes carry their own |
-| `services` | array of strings | `mix` only; the opt-in services bound to the personas. This build supports `octavia`, with which the `gardener` persona's `created` entries include its load balancers, listeners, pools, members and health monitors. Omitted when empty |
+| `services` | array of strings | `mix` only; the opt-in services bound to the personas. This build supports `octavia`, with which the `gardener` persona's `created` entries include its load balancers, listeners, pools, members and health monitors, and `barbican`, with which they also include one `secret` per certificate, never its content. A build that does not know a listed service refuses the record in `mix status` and `mix cleanup`, so clean up with the build that made the run. Omitted when empty |
 | `personas` | array | `mix` only; one entry per persona; see below |
 | `lanes` | array | `mix` only; one entry per background lane; see below. Omitted when the run had none |
 | `pressure` | object | `keystone pressure` runs only; see below. Absent on every other record |

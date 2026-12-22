@@ -1083,7 +1083,7 @@ seed: 42
 image: cirros          # shared by every persona; referenced by name
 flavor: m1.tiny        # shared by every persona; referenced by name
 
-services: []           # opt-in services: octavia gives the gardener persona load balancers
+services: []           # opt-in services: octavia gives the gardener persona load balancers, barbican with it TLS listeners
 
 resources:
   servers: 6           # the server envelope the personas divide by their shares
@@ -1110,6 +1110,8 @@ personas:
       loadbalancers: 1                        # per cluster, VIP on the cluster's network
       listeners: 2                            # per load balancer: ports 80 and 443, each with a pool of every worker
       health_monitors: true                   # a TCP health monitor on every pool
+      tls_share: 0.5                          # share of the load balancers whose port 443 terminates TLS; read only with barbican too
+      service_user: ""                        # Keystone user ID of Octavia's service user, given read access to the certificates; "" grants none
   legacy:
     share: 0.2
     cloud: ""
@@ -1154,7 +1156,11 @@ listener has one pool that holds every worker of the cluster on the pool's
 NodePort, counting from 30000 over the persona's pools in plan order. The load
 balancers, listeners, pools and health monitors stay until the run's teardown,
 which deletes the load balancers before the networks. A worker's members are
-deleted before the worker and created again once its replacement is up. See
+deleted before the worker and created again once its replacement is up. With
+`barbican` under `services` as well, the listener on port 443 of the first load
+balancers in plan order, as many as `tls_share` asks for, terminates TLS with a
+certificate the run creates and keeps in Barbican. On a load balancer of the OVN
+provider, which terminates no TLS, that listener is left out. See
 [Opt-in services](../explanation/combined-runs.md#opt-in-services).
 
 The Legacy persona boots long-lived servers: each on one of the persona's
@@ -1173,7 +1179,7 @@ because the persona keeps every planned resource.
 |---|---|---|
 | `image` | string | Boot image of every persona, referenced by name (or id) |
 | `flavor` | string | Boot flavor of every persona, referenced by name (or id) |
-| `services` | list of strings | Opt-in services, each bound to the personas that use it; no entry may be empty or appear twice. This build supports `octavia`, which gives the Gardener persona load balancers and needs a Gardener persona with a server |
+| `services` | list of strings | Opt-in services, each bound to the personas that use it; no entry may be empty or appear twice. This build supports `octavia`, which gives the Gardener persona load balancers and needs a Gardener persona with a server, and `barbican`, which gives a share of those load balancers a TLS listener and needs `octavia` in the list |
 | `resources.servers` | int | Server envelope the personas divide by their shares, from 0 to 1,000,000; a plan needs at least 1 |
 | `personas.ci.share` | float | Share of `resources.servers`, a finite number of at least 0; at least one persona needs a share above 0 |
 | `personas.ci.cloud` | string | `clouds.yaml` entry the persona authenticates with; empty uses `--os-cloud` |
@@ -1189,10 +1195,12 @@ because the persona keeps every planned resource.
 | `personas.gardener.policy` | string | Policy of every cluster's server group, `anti-affinity` or `soft-anti-affinity`; required with a share above 0. `anti-affinity` needs a compute host per worker of a cluster |
 | `personas.gardener.volume_gib` | range | Size drawn for the one data volume of each worker; `min >= 1` |
 | `personas.gardener.interval.min` / `personas.gardener.interval.max` | duration | Random delay range drawn per tick of the persona's engine; `0` falls back to `200ms` / `3s` |
-| `personas.gardener.octavia.provider` | string | Octavia provider driver of every load balancer, e.g. `ovn` or `amphora`; empty selects the cloud's default. Like the three keys below, read only when `services` lists `octavia`, and the bounds below are checked only then |
+| `personas.gardener.octavia.provider` | string | Octavia provider driver of every load balancer, e.g. `ovn` or `amphora`; empty selects the cloud's default. Like the five keys below, read only when `services` lists `octavia`, and the bounds below are checked only then |
 | `personas.gardener.octavia.loadbalancers` | int | Load balancers per cluster, each with its VIP on the cluster's network; at least 1 |
-| `personas.gardener.octavia.listeners` | int | TCP listeners per load balancer, each with a default pool of every worker of the cluster; from 1 to 10. They listen on ports 80, 443, then 8080 onward |
+| `personas.gardener.octavia.listeners` | int | TCP listeners per load balancer, each with a default pool of every worker of the cluster; from 1 to 10, and from 2 when `services` lists `barbican`. They listen on ports 80, 443, then 8080 onward |
 | `personas.gardener.octavia.health_monitors` | bool | `true` puts one TCP health monitor on every pool; `false` creates none |
+| `personas.gardener.octavia.tls_share` | float | Share of the persona's load balancers, counted over all clusters and rounded up, whose listener on port 443 terminates TLS; above 0 and at most 1. Read and checked only when `services` also lists `barbican` |
+| `personas.gardener.octavia.service_user` | string | Keystone user ID of Octavia's service user, which gets read access to every certificate; empty sets no read grant. Read only when `services` also lists `barbican` |
 | `personas.legacy.share` | float | Share of `resources.servers`, a finite number of at least 0; at least one persona needs a share above 0 |
 | `personas.legacy.cloud` | string | `clouds.yaml` entry the persona authenticates with; empty uses `--os-cloud` |
 | `personas.legacy.networks` | int | Networks the persona's servers are spread over, one per server; at least 1 when the persona has servers |
@@ -1231,11 +1239,14 @@ ranges and Go duration strings for the intervals, e.g.
 `--set personas.legacy.cold_migration=false`. The Gardener persona's Octavia
 block has the keys `personas.gardener.octavia.provider`,
 `personas.gardener.octavia.loadbalancers`,
-`personas.gardener.octavia.listeners` and
-`personas.gardener.octavia.health_monitors`, with `true` or `false` for
+`personas.gardener.octavia.listeners`,
+`personas.gardener.octavia.health_monitors`,
+`personas.gardener.octavia.tls_share` and
+`personas.gardener.octavia.service_user`, with `true` or `false` for
 `health_monitors`, e.g.
-`--set services=octavia --set personas.gardener.octavia.provider=ovn`. The
-`--set` keys also include
+`--set services=octavia --set personas.gardener.octavia.provider=ovn` or
+`--set services=octavia,barbican --set personas.gardener.octavia.tls_share=1`.
+The `--set` keys also include
 `lanes.<name>.enabled`, `lanes.<name>.cloud`, `lanes.<name>.profile` and
 `lanes.<name>.scenario` for `cinder`, `glance`, `keystone` and `neutron`, with
 `true` or `false` for `enabled`, and `lanes.cinder.volume_type`,
@@ -1320,8 +1331,9 @@ and `chaos.parallel.max: 4`. They give the CI persona `share: 0.5`,
 `churn_ratio: 0.5` and `target_fill: 0.6`; the Gardener persona `share: 0.3`,
 `cloud: ""`, `policy: soft-anti-affinity`, `volume_gib: { min: 1, max: 2 }`,
 `interval: { min: 10s, max: 1m }` and an `octavia` block of `provider: ""`,
-`loadbalancers: 1`, `listeners: 2` and `health_monitors: true`; and the Legacy
-persona `share: 0.2`, `cloud: ""`, `resize_flavor: m1.small`,
+`loadbalancers: 1`, `listeners: 2`, `health_monitors: true`, `tls_share: 0.5`
+and `service_user: ""`; and the Legacy persona `share: 0.2`, `cloud: ""`,
+`resize_flavor: m1.small`,
 `volumes_per_server: { min: 1, max: 2 }`,
 `volume_gib: { min: 1, max: 2 }`, `ports_per_server: { min: 0, max: 1 }` and
 `interval: { min: 10s, max: 1m }`. Each needs the flavor `m1.small` for the
@@ -1342,6 +1354,11 @@ then keeps, per profile:
 | `small` | 1 | 2 | 2 | 4 | 2 |
 | `medium` | 2 | 4 | 4 | 12 | 4 |
 | `large` | 3 | 6 | 6 | 36 | 6 |
+
+`--set services=octavia,barbican` leaves these numbers as they are and turns the
+listener on port 443 of 1, 1 and 2 load balancers of `small`, `medium` and
+`large` into a TLS listener, with one Barbican secret each. It needs a
+key-manager endpoint and a provider that terminates TLS, such as amphora.
 
 Every profile leaves `provider` empty and so runs against the cloud's default
 provider; `--set personas.gardener.octavia.provider=ovn` or
