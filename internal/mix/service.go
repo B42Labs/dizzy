@@ -15,7 +15,7 @@ import (
 // (mixServices), not here: a binder needs the command's options, its cloud,
 // --timeout and --concurrency, which this package cannot see.
 func SupportedServices() []string {
-	return []string{mixplan.ServiceOctavia}
+	return []string{mixplan.ServiceBarbican, mixplan.ServiceOctavia}
 }
 
 // CheckServices returns an error naming the first entry of names that this

@@ -6,6 +6,7 @@ import (
 	"time"
 
 	novascenario "github.com/B42Labs/dizzy/internal/nova/scenario"
+	octaviaplan "github.com/B42Labs/dizzy/internal/octavia/plan"
 	"github.com/B42Labs/dizzy/scenarios"
 )
 
@@ -258,5 +259,42 @@ func TestSmallProfileFitsDefaultQuotas(t *testing.T) {
 		if n > 10 {
 			t.Errorf("server group %s has %d members, want <= 10 (default member quota)", group, n)
 		}
+	}
+}
+
+// TestProfilesTLS confirms --set services=octavia,barbican gives the gardener
+// persona of every shipped profile the documented number of certificates, names
+// no service user, and leaves the counts of the other frontend objects as with
+// octavia alone.
+func TestProfilesTLS(t *testing.T) {
+	certificates := map[string][]string{"small": {"crt-0001"}, "medium": {"crt-0001"}, "large": {"crt-0001", "crt-0002"}}
+	for _, name := range profileNames {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			frontend := func(services string) *octaviaplan.Frontend {
+				s := readProfile(t, name)
+				if err := s.Set("services", services); err != nil {
+					t.Fatalf("Set: %v", err)
+				}
+				p, err := s.Generate(LaneScenarios{})
+				if err != nil {
+					t.Fatalf("Generate() with services=%s = %v, want nil", services, err)
+				}
+				return gardenerOf(t, p).Octavia
+			}
+			f := frontend("octavia,barbican")
+			if got := f.Certificates(); !reflect.DeepEqual(got, certificates[name]) {
+				t.Errorf("certificates = %v, want %v", got, certificates[name])
+			}
+			if f.ServiceUser != "" {
+				t.Errorf("service user = %q, want none", f.ServiceUser)
+			}
+			for i := range f.Listeners {
+				f.Listeners[i].Certificate = ""
+			}
+			if plain := frontend("octavia"); !reflect.DeepEqual(f, plain) {
+				t.Errorf("frontend without its certificates = %+v, want the one of services=octavia %+v", f, plain)
+			}
+		})
 	}
 }

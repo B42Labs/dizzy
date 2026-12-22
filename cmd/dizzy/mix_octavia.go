@@ -40,9 +40,13 @@ type mixService struct {
 // serviceLaneKinds is for the background lanes, because a binder needs the
 // globalOptions of the command, the cloud, --timeout and --concurrency, which
 // internal/mix cannot see. Octavia binds to the gardener persona alone, as #71
-// gives load balancers to the Gardener persona only.
+// gives load balancers to the Gardener persona only, and Barbican to the same
+// persona, whose TLS listeners it holds the certificates of. Barbican ranks
+// below Octavia: the Octavia binding needs the store it leaves, and the
+// teardown needs the load balancers gone before the secrets.
 var mixServices = map[string]mixService{
-	mixplan.ServiceOctavia: {persona: "gardener", rank: 1, bind: bindMixOctavia},
+	mixplan.ServiceBarbican: {persona: "gardener", rank: 0, bind: bindMixBarbican},
+	mixplan.ServiceOctavia:  {persona: "gardener", rank: 1, bind: bindMixOctavia},
 }
 
 // bindMixServices binds every opt-in service of in.services to the lane l of

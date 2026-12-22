@@ -99,12 +99,16 @@ type Gardener struct {
 // network, Listeners TCP listeners on each, each listener with a default pool
 // that holds every worker of the cluster, and, with HealthMonitors, one TCP
 // health monitor per pool. Provider names the Octavia provider driver of every
-// load balancer.
+// load balancer. TLSShare and ServiceUser are read only when services lists
+// barbican too: the listener on port 443 of that share of the persona's load
+// balancers terminates TLS, and the user gets read access to its certificate.
 type GardenerOctavia struct {
-	Provider       string `yaml:"provider"`        // "" selects the cloud's default provider
-	LoadBalancers  int    `yaml:"loadbalancers"`   // per cluster
-	Listeners      int    `yaml:"listeners"`       // per load balancer, each with its default pool
-	HealthMonitors bool   `yaml:"health_monitors"` // one TCP health monitor per pool
+	Provider       string  `yaml:"provider"`        // "" selects the cloud's default provider
+	LoadBalancers  int     `yaml:"loadbalancers"`   // per cluster
+	Listeners      int     `yaml:"listeners"`       // per load balancer, each with its default pool
+	HealthMonitors bool    `yaml:"health_monitors"` // one TCP health monitor per pool
+	TLSShare       float64 `yaml:"tls_share"`       // share of the persona's load balancers whose port 443 terminates TLS; read only with barbican
+	ServiceUser    string  `yaml:"service_user"`    // Keystone user ID of Octavia's service user; "" sets no read grant
 }
 
 // Legacy is the Legacy persona: long-lived servers on one network each that
@@ -209,9 +213,10 @@ func Parse(data []byte) (Scenario, error) {
 }
 
 // Validate checks the scenario for semantic consistency, returning an
-// actionable error that names the offending field. With octavia in services
-// the gardener persona needs a share above 0, since octavia binds to it alone.
-// It checks every enabled lane, in canonical order. It then runs the
+// actionable error that names the offending field. barbican in services needs
+// octavia there too, whose listeners it keeps the certificates of, and with
+// octavia the gardener persona needs a share above 0, since octavia binds to it
+// alone. It checks every enabled lane, in canonical order. It then runs the
 // persona-specific checks of every persona with a share above 0, builds its
 // compute scenario and validates it too.
 func (s Scenario) Validate() error {
@@ -275,6 +280,10 @@ func (s Scenario) Validate() error {
 			return fmt.Errorf("services lists %q twice", name)
 		}
 		seen[name] = true
+	}
+	if seen[mixplan.ServiceBarbican] && !seen[mixplan.ServiceOctavia] {
+		return fmt.Errorf("opt-in service %q gives the gardener persona's load balancers TLS listeners and needs opt-in service %q, which services does not list",
+			mixplan.ServiceBarbican, mixplan.ServiceOctavia)
 	}
 	if slices.Contains(s.Services, mixplan.ServiceOctavia) && s.Personas.Gardener.Share == 0 {
 		return fmt.Errorf("opt-in service %q gives the gardener persona load balancers, but personas.gardener.share is 0", mixplan.ServiceOctavia)
@@ -391,6 +400,11 @@ func (s *Scenario) Set(key, value string) error {
 		return setInt(&gardener.Octavia.Listeners, key, value)
 	case "personas.gardener.octavia.health_monitors":
 		return setBool(&gardener.Octavia.HealthMonitors, key, value)
+	case "personas.gardener.octavia.tls_share":
+		return setFloat(&gardener.Octavia.TLSShare, key, value)
+	case "personas.gardener.octavia.service_user":
+		gardener.Octavia.ServiceUser = value
+		return nil
 	case "personas.legacy.share":
 		return setFloat(&legacy.Share, key, value)
 	case "personas.legacy.cloud":

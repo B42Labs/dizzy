@@ -23,6 +23,11 @@ import (
 // a scenario's services key and a run record share.
 const ServiceOctavia = "octavia"
 
+// ServiceBarbican is the opt-in service that keeps the certificates of the
+// gardener persona's TLS listeners, so it is of use only together with
+// ServiceOctavia.
+const ServiceBarbican = "barbican"
+
 // Plan is the expanded state of one mix run. Scenario and Seed record the
 // provenance that produced it, Services lists the opt-in services bound to the
 // personas, Personas lists the personas in canonical (alphabetical) order, and
@@ -170,12 +175,13 @@ func (p *Plan) Validate() error {
 
 // validateFrontend checks the octavia frontend of persona ps, whose compute
 // plan is valid: the plan's services list octavia, the frontend is valid on its
-// own, every load balancer sits on a network of the compute plan, and every
-// member is a server of the compute plan on the network of the load balancer
-// it serves, reached through the member's pool and that pool's listener.
-// Frontend.Validate leaves the networks and servers to this check because only
-// the compute plan creates them, and a member off its load balancer's network
-// would be unreachable from the VIP without a router.
+// own, no listener names a certificate unless services lists barbican, which
+// stores it, every load balancer sits on a network of the compute plan, and
+// every member is a server of the compute plan on the network of the load
+// balancer it serves, reached through the member's pool and that pool's
+// listener. Frontend.Validate leaves the networks and servers to this check
+// because only the compute plan creates them, and a member off its load
+// balancer's network would be unreachable from the VIP without a router.
 func (p *Plan) validateFrontend(ps Persona) error {
 	if !slices.Contains(p.Services, ServiceOctavia) {
 		return fmt.Errorf("persona %q has an octavia plan, but services does not list %q", ps.Name, ServiceOctavia)
@@ -183,6 +189,13 @@ func (p *Plan) validateFrontend(ps Persona) error {
 	f := ps.Octavia
 	if err := f.Validate(); err != nil {
 		return fmt.Errorf("persona %q: octavia: %w", ps.Name, err)
+	}
+	if !slices.Contains(p.Services, ServiceBarbican) {
+		for _, l := range f.Listeners {
+			if l.Certificate != "" {
+				return fmt.Errorf("persona %q: listener %q names certificate %q, but services does not list %q", ps.Name, l.Name, l.Certificate, ServiceBarbican)
+			}
+		}
 	}
 
 	networks := make(map[string]bool, len(ps.Nova.Networks))
