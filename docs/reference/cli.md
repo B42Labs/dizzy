@@ -1284,16 +1284,22 @@ time, which a one-shot build does not have.
 separately. A run of three personas and two lanes can have up to five times
 `--concurrency` API calls in flight.
 
-This build supports one opt-in service, `octavia`, which gives the `gardener`
-persona load balancers in front of its clusters; see [`mix chaos`](#mix-chaos).
+This build supports two opt-in services. `octavia` gives the `gardener` persona
+load balancers in front of its clusters, and `barbican`, which needs `octavia`
+next to it, lets a share of them terminate TLS with a certificate kept in
+Barbican; see [`mix chaos`](#mix-chaos).
 `mix generate`, `mix chaos`, `mix status` and `mix cleanup` reject an opt-in
 service under `services` that this build does not support, before they make
 any API call:
 
 ```console
-$ dizzy mix generate --scenario scenarios/mix/small.yaml --set services=barbican
-error: opt-in service "barbican" is not supported by this build of dizzy (supported: octavia)
+$ dizzy mix generate --scenario scenarios/mix/small.yaml --set services=designate
+error: opt-in service "designate" is not supported by this build of dizzy (supported: barbican, octavia)
 ```
+
+`mix generate`, `mix chaos` and `mix cleanup --run-id` also reject a scenario
+that lists `barbican` without `octavia`, with
+`opt-in service "barbican" gives the gardener persona's load balancers TLS listeners and needs opt-in service "octavia", which services does not list`.
 
 ### `mix generate`
 
@@ -1366,7 +1372,37 @@ build, longer than the default `--timeout` of `1m`, so run an amphora provider
 with `--timeout 5m`. The teardown deletes the persona's load balancers with
 cascade and waits until each is gone before it deletes the Gardener networks,
 which a VIP port would otherwise hold, and the leak check lists the run's load
-balancers too. See
+balancers too.
+
+With `--set services=octavia,barbican`, in either order, the listener on port
+443 terminates TLS on the share of the persona's load balancers that
+`personas.gardener.octavia.tls_share` sets. For each of them the run creates a
+self-signed certificate, stores it as one secret in Barbican and creates the
+listener with that secret and an HTTP pool. With
+`personas.gardener.octavia.service_user` set, it also gives that Keystone user
+read access to the secret. The persona then also needs the key-manager endpoint
+of its cloud and a role that Barbican's policy allows to create secrets, as
+[`barbican apply`](#apply) does. The run checks the project's `secrets` quota
+against one secret per certificate before anything is created. A failure there
+ends the run with an error that starts with
+`persona "gardener": opt-in service "barbican": `. A second line, logged before
+that of `octavia`, says how many certificates the persona stores and whether
+they get a read grant:
+
+```text
+level=INFO msg="opt-in service bound" service=barbican persona=gardener run=1a2b3c4d-gardener certificates=1 grant=false
+```
+
+The OVN provider terminates no TLS. On a load balancer that runs on it, the run
+stores no secret, leaves out the listener on port 443 with its pool, members and
+health monitor, and logs one warning:
+
+```text
+level=WARN msg="TLS listener skipped: the load balancer's provider does not terminate TLS" loadbalancer=lb-0001 listener=lsn-0002 provider=ovn
+```
+
+The teardown deletes the secrets after the load balancers and before the
+Gardener workers and networks, and the leak check lists them too. See
 [Opt-in services](../explanation/combined-runs.md#opt-in-services).
 
 After the personas, each enabled lane authenticates with the `clouds.yaml`
@@ -1485,7 +1521,9 @@ persona and lane and exits non-zero when any table failed, with
 For a record whose `services` lists `octavia`, the command binds Octavia to
 the `gardener` persona as `mix chaos` does, so the persona's cloud needs a
 load-balancer endpoint, and its table also holds the persona's load balancers,
-listeners, pools, members and health monitors.
+listeners, pools, members and health monitors. When `services` lists `barbican`
+too, the cloud needs a key-manager endpoint, and the table holds the
+certificates of the TLS listeners as `secret` resources.
 
 ### `mix report`
 
@@ -1509,10 +1547,13 @@ When the record, or with `--run-id` the scenario and its overrides, lists
 persona as `mix chaos` does, so the persona's cloud needs a load-balancer
 endpoint. It deletes the persona's load balancers first, found by the
 `dizzy:run` tag and in the record, with cascade, and waits until each is gone.
-The persona's Nova cleanup runs next, also when a load balancer delete failed.
-A VIP port left on a cluster network blocks that network's delete, and the
-command then reports both errors. With `--run-id`, pass
-`--set services=octavia` when the run had it.
+With `barbican` in the list too, the persona's cloud needs a key-manager
+endpoint, and the certificates of its TLS listeners go next, found by the
+discovery rules of `barbican cleanup` and in the record. The persona's Nova
+cleanup runs last, also when a delete before it failed. A VIP port left on a
+cluster network blocks that network's delete, and the command then reports both
+errors. With `--run-id`, pass `--set services=octavia` or
+`--set services=octavia,barbican` when the run had it.
 
 | Flag | Description |
 |---|---|

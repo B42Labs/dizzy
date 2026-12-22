@@ -265,13 +265,15 @@ its own plan.
 A mix scenario can list opt-in services under `services`. Such a service binds
 its own resources to the lanes of the personas that use it: it adds nodes to
 the lane's engine and wraps the lane's teardown, leak check and status lookups,
-so its resources go first and are found again. This build supports one,
-`octavia`, which binds to the `gardener` persona; the CI and Legacy personas
-run as before. `mix generate`, `mix chaos`, `mix status` and `mix cleanup`
-reject a scenario or record that names any other service before they touch the
-cloud. A scenario that does not list `octavia` never reads the
-`personas.gardener.octavia` block: its plan, graph and decisions are those of
-a run without load balancers.
+so its resources go first and are found again. This build supports two,
+`octavia` and `barbican`. Both bind to the `gardener` persona; the CI and
+Legacy personas run as before. `octavia` gives the persona load balancers, and
+`barbican` keeps the certificates with which some of them terminate TLS, so
+`barbican` needs `octavia` in the list as well. `mix generate`, `mix chaos`,
+`mix status` and `mix cleanup` reject a scenario or record that names any other
+service before they touch the cloud. A scenario that does not list `octavia`
+never reads the `personas.gardener.octavia` block: its plan, graph and
+decisions are those of a run without load balancers.
 
 With `octavia`, every Gardener cluster keeps load balancers in front of its
 workers, the way the OpenStack cloud controller manager keeps one for each
@@ -323,28 +325,75 @@ members and health monitors it plans, against the Octavia quotas of the
 persona's project. Like the compute pre-check, it sees only the persona's own
 plan.
 
+With `barbican` listed next to `octavia`, a share of the persona's load
+balancers terminates TLS on port 443, as a Kubernetes ingress behind a load
+balancer often does. Such a listener comes up only after Octavia has read its
+certificate from Barbican, so a slow or failing secret read shows as a slow or
+failing listener.
+
+`tls_share` sets the share over all load balancers of the persona, rounded up,
+and the first ones in plan order get it. The plan therefore draws nothing for
+TLS either. It names each certificate, `crt-0001` for `lb-0001`, and holds no
+key: dizzy creates the self-signed certificate and its key when the load
+balancer is up, keeps both in memory, and stores them as one PKCS12 bundle in
+one Barbican secret. The TLS listener takes the place of the TCP listener on
+port 443, so the numbers of load balancers, listeners, pools, members and
+health monitors stay the same. Its pool speaks HTTP, since Octavia accepts no
+TCP pool behind a listener that terminates TLS. The members and their TCP health
+monitor do not change. dizzy sends no traffic through the listener.
+
+The secret is stored and stamped with the run identity like every other
+Barbican secret of dizzy. Octavia reads it as its own service user, whose access
+Octavia normally grants itself with the token of the listener create.
+`service_user` names that user by its Keystone user ID for a cloud where it does
+not: dizzy then sets a read ACL for that user on every certificate. dizzy does
+not look the user up, because that takes admin rights.
+
+The secret has to exist before the listener. When it cannot be stored, stamped
+or granted, the run counts one failed operation and leaves out the listener on
+port 443 with everything below it. The listener on port 80 is created and the
+workers keep rolling.
+
+The OVN provider terminates no TLS. dizzy learns the provider of a load balancer
+from Octavia's answer to its create, since an empty `provider` leaves the choice
+to the cloud. On a load balancer that runs on OVN, it stores no secret, creates
+no listener on port 443 and nothing below it, and logs
+`TLS listener skipped: the load balancer's provider does not terminate TLS`. It
+does not fall back to a TCP listener there, so a run never creates a listener
+that differs from its plan. The skip is not a failure. The churn buckets count
+it as one successful `create` of almost no latency, although no request was
+sent; the metrics record no sample for it.
+
+Before anything is created, the lane also checks that the `secrets` quota of the
+persona's project holds one secret per certificate.
+
 The teardown deletes the persona's load balancers first, with cascade, and
-waits until each is gone. The Nova teardown then deletes the workers, their
-volumes, the server groups and the networks. The order matters because a
+waits until each is gone. With `barbican`, it then deletes the certificates,
+which no listener reads any more. The Nova teardown then deletes the workers,
+their volumes, the server groups and the networks. The order matters because a
 load balancer's VIP port is a port Octavia owns on the cluster network, the
 Nova teardown deletes no port that has an owner, and so the network delete
-fails while the load balancer exists. Both stages always run, and the teardown
-reports the errors of both, so a load balancer left behind shows next to the
-network delete it blocked. The leak check lists the run's load balancers next
-to its Nova resources; see
+fails while the load balancer exists. Every stage always runs, and the teardown
+reports the errors of all of them, so a load balancer left behind shows next to
+the network delete it blocked. The leak check lists the run's load balancers
+and secrets next to its Nova resources. The order of the services in the list
+changes none of this; see
 [Resource identity and cleanup](resource-identity.md#cleanup-is-idempotent-and-ordered).
 
+A scenario that lists `barbican` without `octavia` is refused with
+`opt-in service "barbican" gives the gardener persona's load balancers TLS listeners and needs opt-in service "octavia", which services does not list`.
 A scenario that lists `octavia` but cannot put a load balancer in front of a
-Gardener server stops before any API call, so a run record never claims
+Gardener server also stops before any API call, so a run record never claims
 Octavia load the run did not produce. A Gardener share of 0 is refused with
 `opt-in service "octavia" gives the gardener persona load balancers, but personas.gardener.share is 0`,
 and a Gardener persona that the division of `resources.servers` leaves without
 a server with
 `opt-in service "octavia" gives the gardener persona load balancers, but the gardener persona received no server of resources.servers (<n>)`.
 
-`mix status` and `mix cleanup` bind `octavia` to the Gardener lane in the same
-way when the record lists it, or, for `mix cleanup --run-id`, the scenario and
-its overrides. They need the cloud's load-balancer endpoint as well:
-`mix status` re-queries the persona's load balancers, listeners, pools,
-members and health monitors, and `mix cleanup` deletes the load balancers
-before the networks.
+`mix status` and `mix cleanup` bind `octavia` and `barbican` to the Gardener
+lane in the same way when the record lists them, or, for `mix cleanup --run-id`,
+the scenario and its overrides. They need the cloud's load-balancer endpoint
+and, with `barbican`, its key-manager endpoint as well: `mix status` re-queries
+the persona's load balancers, listeners, pools, members, health monitors and
+secrets, and `mix cleanup` deletes the load balancers, then the secrets, then
+the networks.

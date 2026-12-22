@@ -48,6 +48,14 @@ bytes derived again. The package's tests pin the seed derived for one logical
 name and the SHA-256 of one payload, so a change that would alter the bytes
 fails them.
 
+The certificates of a `mix` run with `octavia` and `barbican` are the exception.
+Which load balancers terminate TLS, and under which certificate name, follows
+from the plan. The key, the serial number and the validity do not: a private key
+derived from a seed in a scenario file would be known to everyone who has the
+file, so they come from the operating system's random source and the clock at run
+time. Two runs of one plan store different certificates, and neither the plan
+nor the run record holds one.
+
 ## Addresses are allocated, not drawn
 
 CIDRs are not random. They are handed out sequentially from non-overlapping

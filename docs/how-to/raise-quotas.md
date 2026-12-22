@@ -133,7 +133,9 @@ orders or the secrets they generate, so `small` needs 10 secrets there. A
 negative limit, which is Barbican's default for every quota, means unlimited
 and never blocks.
 Like Cinder's, the check compares the plan with the limit, not with what the
-project has left.
+project has left. The `mix` Gardener persona needs one secret per load balancer
+that terminates TLS when `services` lists `octavia` and `barbican`: 1, 1 and 2
+in the bundled `small`, `medium` and `large` profiles.
 
 For Octavia, the pre-check counts **load balancers**, **listeners**,
 **pools**, **members**, and **health monitors**, with one pool per listener. A

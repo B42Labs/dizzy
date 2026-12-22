@@ -353,13 +353,17 @@ stage in front of its Nova teardown. It deletes the persona's load balancers,
 found by the run tag and in the record, with cascade, and waits until each is
 gone. The workers, server groups and cluster networks go after it, because a
 load balancer's VIP port sits on its cluster network and the Nova teardown
-leaves a port that Octavia owns alone, so the network delete would fail. The
-lane does not reuse `octavia cleanup` for this stage. That cleanup also deletes
-every subnet and network carrying the run tag, and in the Gardener lane those
-are the Nova cluster networks, which carry the same `dizzy:run` tag and belong
-to the Nova teardown that follows. The lane runs only the load-balancer stage,
-then the Nova teardown even when that stage failed, and reports the errors of
-both. `mix cleanup` takes the same order.
+leaves a port that Octavia owns alone, so the network delete would fail. With
+`barbican` listed as well, a stage between the two deletes the certificates of
+the persona's TLS listeners, once no listener reads them any more. It finds
+them as [`barbican cleanup`](../reference/cli.md#cleanup) finds secrets, in the
+record and by their metadata or creator. The lane does not reuse
+`octavia cleanup` for the load-balancer stage. That cleanup also deletes every
+subnet and network carrying the run tag, and in the Gardener lane those are the
+Nova cluster networks, which carry the same `dizzy:run` tag and belong to the Nova
+teardown that follows. The lane runs only the load-balancer stage, then the
+secrets and the Nova teardown even when a stage before them failed, and reports
+the errors of all. `mix cleanup` takes the same order.
 
 A c5c3 cleanup waits after every kind until its orders are gone, because the
 operator holds an order's finalizer until K-ORC and the External Secrets
