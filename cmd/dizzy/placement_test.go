@@ -437,7 +437,7 @@ func TestPlacementSubcommandsRegistered(t *testing.T) {
 	if cmd == nil {
 		t.Fatal("placement command not registered on root")
 	}
-	for _, name := range []string{"generate", "apply", "chaos", "status", "report", "cleanup"} {
+	for _, name := range []string{"generate", "apply", "chaos", "monitor", "status", "report", "cleanup"} {
 		if findSubcommand(cmd, name) == nil {
 			t.Errorf("placement %s not registered", name)
 		}
@@ -535,6 +535,8 @@ func TestPlacementFlagErrors(t *testing.T) {
 	}{
 		{[]string{"apply", "--scenario", sample, "--privilege", "domain"}, privilege},
 		{[]string{"chaos", "--scenario", sample, "--duration", "1m", "--privilege", "domain"}, privilege},
+		{[]string{"monitor", "--scenario", sample, "--privilege", "domain"}, privilege},
+		{[]string{"monitor", "--scenario", sample, "--interval", "-1s"}, "--interval must not be negative"},
 		{[]string{"apply", "--scenario", sample, "--resource-classes", "nova"}, `invalid --resource-classes "nova": want custom or standard`},
 		{[]string{"apply", "--scenario", large, "--resource-classes", "standard"}, "--resource-classes standard maps at most 3 resource classes, the plan has 4; use --set resources.resource_classes=3"},
 		{[]string{"status"}, `required flag(s) "run" not set`},
@@ -542,6 +544,7 @@ func TestPlacementFlagErrors(t *testing.T) {
 		// With every flag in order, the cloud is what is missing.
 		{[]string{"apply", "--scenario", sample}, "creating placement client"},
 		{[]string{"chaos", "--scenario", sample, "--duration", "1m"}, "creating placement client"},
+		{[]string{"monitor", "--scenario", sample, "--iterations", "1"}, "creating placement client"},
 		{[]string{"cleanup", "--run-id", "a1b2c3d4"}, "creating placement client"},
 	} {
 		t.Run(strings.Join(tc.args, " "), func(t *testing.T) {
@@ -681,7 +684,7 @@ func TestPlacementPrechecks(t *testing.T) {
 			f := newFakePlacementCloud(t)
 			tc.setup(f)
 			t.Chdir(t.TempDir())
-			for _, args := range [][]string{{"apply"}, {"chaos", "--duration", "1s"}} {
+			for _, args := range [][]string{{"apply"}, {"chaos", "--duration", "1s"}, {"monitor", "--iterations", "1"}} {
 				_, err := execPlacement(context.Background(), t, append(args, "--scenario", scenario, "--privilege", tc.privilege)...)
 				wantError(t, err, tc.want)
 			}
