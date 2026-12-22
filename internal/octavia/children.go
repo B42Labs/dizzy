@@ -27,8 +27,24 @@ const (
 // is adopted (see createAdopting); its lookup lists by name, load balancer, and
 // run tag.
 func (c *Client) CreateListener(ctx context.Context, l plan.Listener, lbID string) (resource.Resource, error) {
+	return c.createListener(ctx, l, lbID, KindListener, listeners.ProtocolTCP, "")
+}
+
+// CreateTLSListener creates a TLS-terminating listener on l.Port of the load
+// balancer lbID, which serves the certificate in the Barbican secret certRef
+// names. Octavia reads the secret while it handles the create and answers 400
+// when it cannot. The create and its lookup record under LabelTLSListener;
+// everything else is as for CreateListener.
+func (c *Client) CreateTLSListener(ctx context.Context, l plan.Listener, lbID, certRef string) (resource.Resource, error) {
+	return c.createListener(ctx, l, lbID, LabelTLSListener, listeners.ProtocolTerminatedHTTPS, certRef)
+}
+
+// createListener creates the listener l of the load balancer lbID with
+// protocol, recorded under label. certRef is the TLS container reference, empty
+// for a listener that terminates no TLS.
+func (c *Client) createListener(ctx context.Context, l plan.Listener, lbID string, label resource.Kind, protocol listeners.Protocol, certRef string) (resource.Resource, error) {
 	tag := runTag(c.runID)
-	r, _, err := createAdopting(ctx, c, KindListener, l.Name,
+	r, _, err := createAdopting(ctx, c, KindListener, label, l.Name,
 		func(ctx context.Context, name string) (listeners.Listener, bool, error) {
 			return lookupLost(ctx, KindListener, name, tag,
 				listeners.List(c.lb, listeners.ListOpts{Name: name, LoadbalancerID: lbID, Tags: []string{tag}}),
@@ -39,11 +55,12 @@ func (c *Client) CreateListener(ctx context.Context, l plan.Listener, lbID strin
 		},
 		func(ctx context.Context, name string) (listeners.Listener, error) {
 			created, err := listeners.Create(ctx, c.lb, listeners.CreateOpts{
-				Name:           name,
-				LoadbalancerID: lbID,
-				Protocol:       listeners.ProtocolTCP,
-				ProtocolPort:   l.Port,
-				Tags:           runTags(c.runID, KindListener),
+				Name:                   name,
+				LoadbalancerID:         lbID,
+				Protocol:               protocol,
+				ProtocolPort:           l.Port,
+				DefaultTlsContainerRef: certRef,
+				Tags:                   runTags(c.runID, KindListener),
 			}).Extract()
 			if err != nil {
 				return listeners.Listener{}, err
@@ -60,8 +77,20 @@ func (c *Client) CreateListener(ctx context.Context, l plan.Listener, lbID strin
 // lbID scopes only the lookup of a create whose answer was lost (see
 // createAdopting), which lists by name, load balancer, and run tag.
 func (c *Client) CreatePool(ctx context.Context, p plan.Pool, lbID, listenerID, algorithm string) (resource.Resource, error) {
+	return c.createPool(ctx, p, lbID, listenerID, algorithm, pools.ProtocolTCP)
+}
+
+// CreateHTTPPool is CreatePool with the protocol HTTP, the default pool of a
+// TLS-terminating listener: Octavia refuses a TCP pool behind one.
+func (c *Client) CreateHTTPPool(ctx context.Context, p plan.Pool, lbID, listenerID, algorithm string) (resource.Resource, error) {
+	return c.createPool(ctx, p, lbID, listenerID, algorithm, pools.ProtocolHTTP)
+}
+
+// createPool creates the default pool p of the listener listenerID with
+// protocol.
+func (c *Client) createPool(ctx context.Context, p plan.Pool, lbID, listenerID, algorithm string, protocol pools.Protocol) (resource.Resource, error) {
 	tag := runTag(c.runID)
-	r, _, err := createAdopting(ctx, c, KindPool, p.Name,
+	r, _, err := createAdopting(ctx, c, KindPool, KindPool, p.Name,
 		func(ctx context.Context, name string) (pools.Pool, bool, error) {
 			return lookupLost(ctx, KindPool, name, tag,
 				pools.List(c.lb, pools.ListOpts{Name: name, LoadbalancerID: lbID, Tags: []string{tag}}),
@@ -74,7 +103,7 @@ func (c *Client) CreatePool(ctx context.Context, p plan.Pool, lbID, listenerID, 
 			created, err := pools.Create(ctx, c.lb, pools.CreateOpts{
 				Name:       name,
 				ListenerID: listenerID,
-				Protocol:   pools.ProtocolTCP,
+				Protocol:   protocol,
 				LBMethod:   pools.LBMethod(algorithm),
 				Tags:       runTags(c.runID, KindPool),
 			}).Extract()
@@ -99,7 +128,7 @@ func (c *Client) CreatePool(ctx context.Context, p plan.Pool, lbID, listenerID, 
 // orphan of an earlier instance must not be adopted for the next one.
 func (c *Client) CreateMember(ctx context.Context, m plan.Member, poolID, subnetID string) (resource.Resource, error) {
 	tag := runTag(c.runID)
-	r, _, err := createAdopting(ctx, c, KindMember, m.Name,
+	r, _, err := createAdopting(ctx, c, KindMember, KindMember, m.Name,
 		func(ctx context.Context, name string) (pools.Member, bool, error) {
 			return lookupLost(ctx, KindMember, name, tag,
 				pools.ListMembers(c.lb, poolID, pools.ListMembersOpts{Name: name, Address: m.Address, ProtocolPort: m.Port}),
@@ -143,7 +172,7 @@ func (c *Client) CreateMember(ctx context.Context, m plan.Member, poolID, subnet
 // name, pool, and run tag.
 func (c *Client) CreateHealthMonitor(ctx context.Context, h plan.HealthMonitor, poolID string) (resource.Resource, error) {
 	tag := runTag(c.runID)
-	r, _, err := createAdopting(ctx, c, KindHealthMonitor, h.Name,
+	r, _, err := createAdopting(ctx, c, KindHealthMonitor, KindHealthMonitor, h.Name,
 		func(ctx context.Context, name string) (monitors.Monitor, bool, error) {
 			return lookupLost(ctx, KindHealthMonitor, name, tag,
 				monitors.List(c.lb, monitors.ListOpts{Name: name, PoolID: poolID, Tags: []string{tag}}),

@@ -20,7 +20,7 @@ import (
 // the executor fails fast.
 func (c *Client) CreateLoadBalancer(ctx context.Context, lb plan.LoadBalancer, subnetID, provider string) (resource.Resource, string, error) {
 	tag := runTag(c.runID)
-	r, created, err := createAdopting(ctx, c, KindLoadBalancer, lb.Name,
+	r, created, err := createAdopting(ctx, c, KindLoadBalancer, KindLoadBalancer, lb.Name,
 		func(ctx context.Context, name string) (loadbalancers.LoadBalancer, bool, error) {
 			return lookupLost(ctx, KindLoadBalancer, name, tag,
 				loadbalancers.List(c.lb, loadbalancers.ListOpts{Name: name, Tags: []string{tag}}),

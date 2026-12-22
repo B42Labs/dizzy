@@ -5,6 +5,8 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
+	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -72,6 +74,41 @@ func TestCreateAdoptsListenerAfter503(t *testing.T) {
 	agg := m.Aggregate(time.Second)
 	if s := statsOf(agg, "listener"); s.Attempted != 2 || s.Failed != 1 {
 		t.Errorf("listener stats = %+v, want the failed create and the lookup", s)
+	}
+}
+
+// TestCreateTLSListenerAdoptsLostCreate confirms a TLS listener whose create
+// lost its answer is adopted by name and run tag after one POST, and that its
+// lookup records as tls_listener/list next to the failed tls_listener/create.
+func TestCreateTLSListenerAdoptsLostCreate(t *testing.T) {
+	f := newFake(t, scripted(t, map[string][]reply{
+		"POST " + listenersPath: {{}},
+		"GET " + listenersPath:  {{http.StatusOK, listenerList(item("lsn-id-1", listenerName, "PENDING_CREATE", listenerTags...))}},
+	}))
+	c, m, reader := f.telemetryClient(t)
+
+	got, err := c.CreateTLSListener(context.Background(), tlsListener, "lb-id-1", tlsCertRef)
+	if err != nil {
+		t.Fatalf("CreateTLSListener: %v", err)
+	}
+	if want := adoptedListener("lsn-id-1"); got != want {
+		t.Errorf("CreateTLSListener = %+v, want %+v", got, want)
+	}
+	f.wantLines(t, "POST "+listenersPath, "GET "+listenersPath+"?"+listenerQuery)
+	if isPending(c) {
+		t.Error("an adopted listener is still pending")
+	}
+	points := metricPoints(t, reader, "dizzy.operation.duration")
+	slices.SortFunc(points, func(a, b map[string]string) int { return strings.Compare(a["operation"], b["operation"]) })
+	want := []map[string]string{
+		{"kind": "tls_listener", "operation": "create", "outcome": "error"},
+		{"kind": "tls_listener", "operation": "list", "outcome": "success"},
+	}
+	if !reflect.DeepEqual(points, want) {
+		t.Errorf("operation points = %v, want %v", points, want)
+	}
+	if s := statsOf(m.Aggregate(time.Second), "listener"); s.Attempted != 0 {
+		t.Errorf("listener stats = %+v, want none", s)
 	}
 }
 

@@ -234,6 +234,47 @@ func TestWaitForActiveMirrorsTelemetry(t *testing.T) {
 	})
 }
 
+// TestWaitForActiveTLSLabel confirms the wait after a TLS listener create
+// records its time-to-ready under tls_listener, and that a load balancer in
+// ERROR records one failed tls_listener/get classified provisioning_error, with
+// nothing under listener either way.
+func TestWaitForActiveTLSLabel(t *testing.T) {
+	fastPolls(t)
+	t.Run("active", func(t *testing.T) {
+		f := newFake(t, scripted(t, map[string][]reply{"GET " + loadBalancerPath: {
+			{http.StatusOK, lbAnswer("PENDING_UPDATE", "amphora")},
+			{http.StatusOK, lbAnswer("ACTIVE", "amphora")},
+		}}))
+		c, m := f.client()
+
+		if err := c.WaitForActive(waitCtx(t), createdLB, LabelTLSListener); err != nil {
+			t.Fatalf("WaitForActive: %v", err)
+		}
+		agg := m.Aggregate(time.Second)
+		if want := []string{"tls_listener"}; !reflect.DeepEqual(readinessTypes(agg.Readiness), want) {
+			t.Errorf("readiness types = %v, want %v", readinessTypes(agg.Readiness), want)
+		}
+		if r := readinessOf(agg, "tls_listener"); r.Count != 1 || r.OK != 1 {
+			t.Errorf("tls_listener readiness = %+v, want one OK sample", r)
+		}
+	})
+	t.Run("error", func(t *testing.T) {
+		f := newFake(t, scripted(t, map[string][]reply{"GET " + loadBalancerPath: {{http.StatusOK, lbAnswer("ERROR", "amphora")}}}))
+		c, m, reader := f.telemetryClient(t)
+
+		if err := c.WaitForActive(waitCtx(t), createdLB, LabelTLSListener); !errors.Is(err, ErrProvisioning) {
+			t.Fatalf("WaitForActive = %v, want ErrProvisioning", err)
+		}
+		want := []map[string]string{{"kind": "tls_listener", "operation": "get", "error.kind": "provisioning_error"}}
+		if got := metricPoints(t, reader, "dizzy.operation.errors"); !reflect.DeepEqual(got, want) {
+			t.Errorf("operation.errors points = %v, want %v", got, want)
+		}
+		if s := statsOf(m.Aggregate(time.Second), "listener"); s.Attempted != 0 {
+			t.Errorf("listener stats = %+v, want none", s)
+		}
+	})
+}
+
 // TestWaitForActiveGone confirms a load balancer deleted out of band aborts the
 // wait at once with a gone error and a failed readiness sample.
 func TestWaitForActiveGone(t *testing.T) {
