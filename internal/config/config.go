@@ -319,6 +319,27 @@ func NewKeyManagerClient(ctx context.Context, cloudName string) (*gophercloud.Se
 	return client, nil
 }
 
+// NewDNSClient authenticates against the cloud described in clouds.yaml and
+// returns a DNSV2 (Designate) service client. The client confirms v2 from the
+// endpoint's version document and appends v2/ to the catalog URL for its
+// requests, so that URL must carry no version, as Designate's does not. A cloud
+// whose catalog has no dns endpoint fails here, before any resource is written.
+// When cloudName is empty the cloud is selected from the OS_CLOUD environment
+// variable, following the standard clouds.yaml search paths.
+func NewDNSClient(ctx context.Context, cloudName string) (*gophercloud.ServiceClient, error) {
+	provider, endpointOptions, err := newProvider(ctx, cloudName)
+	if err != nil {
+		return nil, err
+	}
+
+	client, err := openstack.NewDNSV2(provider, endpointOptions)
+	if err != nil {
+		return nil, fmt.Errorf("creating dns v2 client: %w", err)
+	}
+
+	return client, nil
+}
+
 // placementMicroversion is the Placement API microversion the client is pinned
 // to. 1.38 (Xena) is the lowest one with consumer_type, which lets cleanup tell
 // dizzy's consumers from all others. It includes parent_provider_uuid (1.14),
