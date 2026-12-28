@@ -1,0 +1,33 @@
+name: medium
+seed: 42                        # deterministic; same seed => same plan
+
+# This profile needs a zone quota of 20; Designate's default is 10, so raise it
+# with `openstack dns quota set --project-id <id> --zones 20`. After every write
+# dizzy waits until Designate has the change on its nameservers. Designate
+# reports an unreachable nameserver as ERROR only after 2.5 to 4.5 minutes, so
+# seeing its own ERROR needs --timeout 5m. At the default of 1m the run ends with
+# a missed deadline instead.
+
+# Every zone is named dizzy-<runid>-zone-0001.<zone_suffix>. The top-level
+# domain .test is reserved (RFC 6761), so it cannot collide with a real domain.
+# Pass --set zone_suffix=... on a cloud that allows only certain top-level
+# domains, or where another project owns a parent zone of this one.
+zone_suffix: dizzy.test.
+
+resources:
+  zones: 20             # primary zones; Designate's default quota is 10
+  recordsets: 200       # spread round-robin over the zones
+
+distribution:
+  records_per_recordset: { min: 1, max: 3 }       # drawn per recordset; a CNAME always has one
+  ttl:                   { min: 300, max: 3600 }  # seconds, drawn per recordset
+  update_ratio: 0.3     # share of the recordsets that get new records and a new TTL
+  lookup_ratio: 0       # share of the recordsets looked up on the nameservers; 0 = off
+
+chaos:                                 # `designate chaos --scenario scenarios/designate/medium.yaml` runs as-is
+  duration: 30m
+  interval: { min: 200ms, max: 3s }
+  parallel: { max: 6 }
+  churn_ratio: 0.5
+  target_fill: 0.8
+  update_ratio: 0.3                    # probability per step of updating a live recordset
