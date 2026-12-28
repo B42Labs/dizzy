@@ -134,7 +134,7 @@ func newRootCmd() *cobra.Command {
 	flags.StringVar(&opts.listenAddress, "listen-address", "", "serve Prometheus metrics on /metrics and a health check on /healthz at this address, e.g. :9464 (default: no listener)")
 	flags.DurationVar(&opts.healthStallTimeout, "health-stall-timeout", 15*time.Minute, "with --listen-address: /healthz turns unhealthy when no operation or iteration finished for this long; 0 disables the check")
 
-	cmd.AddCommand(newNeutronCmd(opts), newCinderCmd(opts), newKeystoneCmd(opts), newNovaCmd(opts), newGlanceCmd(opts), newBarbicanCmd(opts), newOctaviaCmd(opts), newMixCmd(opts), newC5C3Cmd(opts), newHorizonCmd(opts), newPlacementCmd(opts))
+	cmd.AddCommand(newNeutronCmd(opts), newCinderCmd(opts), newKeystoneCmd(opts), newNovaCmd(opts), newGlanceCmd(opts), newBarbicanCmd(opts), newOctaviaCmd(opts), newMixCmd(opts), newC5C3Cmd(opts), newHorizonCmd(opts), newPlacementCmd(opts), newDesignateCmd(opts))
 
 	return cmd
 }
