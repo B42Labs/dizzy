@@ -1,0 +1,343 @@
+{
+  "scenario": "small",
+  "seed": 42,
+  "zoneSuffix": "dizzy.test.",
+  "zones": [
+    {
+      "name": "zone-0001"
+    },
+    {
+      "name": "zone-0002"
+    },
+    {
+      "name": "zone-0003"
+    },
+    {
+      "name": "zone-0004"
+    },
+    {
+      "name": "zone-0005"
+    }
+  ],
+  "recordsets": [
+    {
+      "name": "zone-0001-rs-0001",
+      "zone": "zone-0001",
+      "label": "rs-0001",
+      "type": "A",
+      "ttl": 3551,
+      "records": [
+        "203.0.113.37",
+        "198.51.100.20",
+        "192.0.2.245"
+      ]
+    },
+    {
+      "name": "zone-0002-rs-0001",
+      "zone": "zone-0002",
+      "label": "rs-0001",
+      "type": "AAAA",
+      "ttl": 2562,
+      "records": [
+        "2001:db8::37cb:4df",
+        "2001:db8::5c97:3dcf"
+      ],
+      "update": {
+        "ttl": 1362,
+        "records": [
+          "2001:db8::b65d:9c09",
+          "2001:db8::b745:9ef2",
+          "2001:db8::f111:5d5e"
+        ]
+      }
+    },
+    {
+      "name": "zone-0003-rs-0001",
+      "zone": "zone-0003",
+      "label": "rs-0001",
+      "type": "CNAME",
+      "ttl": 2458,
+      "records": [
+        "host-3082.example.com."
+      ]
+    },
+    {
+      "name": "zone-0004-rs-0001",
+      "zone": "zone-0004",
+      "label": "rs-0001",
+      "type": "TXT",
+      "ttl": 2320,
+      "records": [
+        "\"dizzy-28100cbefdfe\"",
+        "\"dizzy-882dcdda00e1\""
+      ]
+    },
+    {
+      "name": "zone-0005-rs-0001",
+      "zone": "zone-0005",
+      "label": "rs-0001",
+      "type": "MX",
+      "ttl": 1664,
+      "records": [
+        "30 mail-7982.example.com.",
+        "30 mail-0115.example.com."
+      ]
+    },
+    {
+      "name": "zone-0001-rs-0002",
+      "zone": "zone-0001",
+      "label": "_sip._tcp.rs-0002",
+      "type": "SRV",
+      "ttl": 2696,
+      "records": [
+        "10 70 54556 sip-6507.example.com.",
+        "30 27 45408 sip-7160.example.com.",
+        "30 25 40834 sip-5532.example.com."
+      ]
+    },
+    {
+      "name": "zone-0002-rs-0002",
+      "zone": "zone-0002",
+      "label": "rs-0002",
+      "type": "A",
+      "ttl": 367,
+      "records": [
+        "198.51.100.8"
+      ]
+    },
+    {
+      "name": "zone-0003-rs-0002",
+      "zone": "zone-0003",
+      "label": "rs-0002",
+      "type": "AAAA",
+      "ttl": 2018,
+      "records": [
+        "2001:db8::7405:3b24",
+        "2001:db8::48f6:72d3",
+        "2001:db8::a02:dc15"
+      ],
+      "update": {
+        "ttl": 3015,
+        "records": [
+          "2001:db8::2ae6:6767",
+          "2001:db8::b981:3140"
+        ]
+      }
+    },
+    {
+      "name": "zone-0004-rs-0002",
+      "zone": "zone-0004",
+      "label": "rs-0002",
+      "type": "CNAME",
+      "ttl": 2263,
+      "records": [
+        "host-7895.example.com."
+      ]
+    },
+    {
+      "name": "zone-0005-rs-0002",
+      "zone": "zone-0005",
+      "label": "rs-0002",
+      "type": "TXT",
+      "ttl": 3005,
+      "records": [
+        "\"dizzy-765f689d5317\"",
+        "\"dizzy-0ede64bc98a7\"",
+        "\"dizzy-c2d32a4b86b2\""
+      ]
+    },
+    {
+      "name": "zone-0001-rs-0003",
+      "zone": "zone-0001",
+      "label": "rs-0003",
+      "type": "MX",
+      "ttl": 2628,
+      "records": [
+        "20 mail-4101.example.com."
+      ],
+      "update": {
+        "ttl": 304,
+        "records": [
+          "10 mail-0323.example.com."
+        ]
+      }
+    },
+    {
+      "name": "zone-0002-rs-0003",
+      "zone": "zone-0002",
+      "label": "_sip._tcp.rs-0003",
+      "type": "SRV",
+      "ttl": 2367,
+      "records": [
+        "30 5 60375 sip-7546.example.com.",
+        "30 12 38606 sip-6198.example.com."
+      ]
+    },
+    {
+      "name": "zone-0003-rs-0003",
+      "zone": "zone-0003",
+      "label": "rs-0003",
+      "type": "A",
+      "ttl": 474,
+      "records": [
+        "203.0.113.137"
+      ]
+    },
+    {
+      "name": "zone-0004-rs-0003",
+      "zone": "zone-0004",
+      "label": "rs-0003",
+      "type": "AAAA",
+      "ttl": 1296,
+      "records": [
+        "2001:db8::384:621c",
+        "2001:db8::fb66:bfe0",
+        "2001:db8::57f9:79e0"
+      ],
+      "update": {
+        "ttl": 3486,
+        "records": [
+          "2001:db8::878f:b35d",
+          "2001:db8::543c:3e26",
+          "2001:db8::bd98:b711"
+        ]
+      }
+    },
+    {
+      "name": "zone-0005-rs-0003",
+      "zone": "zone-0005",
+      "label": "rs-0003",
+      "type": "CNAME",
+      "ttl": 1009,
+      "records": [
+        "host-5368.example.com."
+      ]
+    },
+    {
+      "name": "zone-0001-rs-0004",
+      "zone": "zone-0001",
+      "label": "rs-0004",
+      "type": "TXT",
+      "ttl": 2349,
+      "records": [
+        "\"dizzy-8c0b588f7195\""
+      ]
+    },
+    {
+      "name": "zone-0002-rs-0004",
+      "zone": "zone-0002",
+      "label": "rs-0004",
+      "type": "MX",
+      "ttl": 3326,
+      "records": [
+        "10 mail-4378.example.com."
+      ],
+      "update": {
+        "ttl": 1188,
+        "records": [
+          "10 mail-0783.example.com.",
+          "10 mail-3245.example.com.",
+          "30 mail-3843.example.com."
+        ]
+      }
+    },
+    {
+      "name": "zone-0003-rs-0004",
+      "zone": "zone-0003",
+      "label": "_sip._tcp.rs-0004",
+      "type": "SRV",
+      "ttl": 2042,
+      "records": [
+        "20 100 60213 sip-2614.example.com.",
+        "30 71 62782 sip-8723.example.com."
+      ],
+      "update": {
+        "ttl": 2156,
+        "records": [
+          "20 77 39171 sip-8478.example.com.",
+          "10 11 45082 sip-1387.example.com."
+        ]
+      }
+    },
+    {
+      "name": "zone-0004-rs-0004",
+      "zone": "zone-0004",
+      "label": "rs-0004",
+      "type": "A",
+      "ttl": 2666,
+      "records": [
+        "192.0.2.166",
+        "198.51.100.31"
+      ]
+    },
+    {
+      "name": "zone-0005-rs-0004",
+      "zone": "zone-0005",
+      "label": "rs-0004",
+      "type": "AAAA",
+      "ttl": 3252,
+      "records": [
+        "2001:db8::fea:6d13"
+      ]
+    },
+    {
+      "name": "zone-0001-rs-0005",
+      "zone": "zone-0001",
+      "label": "rs-0005",
+      "type": "CNAME",
+      "ttl": 1541,
+      "records": [
+        "host-5112.example.com."
+      ]
+    },
+    {
+      "name": "zone-0002-rs-0005",
+      "zone": "zone-0002",
+      "label": "rs-0005",
+      "type": "TXT",
+      "ttl": 3223,
+      "records": [
+        "\"dizzy-558956509d67\""
+      ]
+    },
+    {
+      "name": "zone-0003-rs-0005",
+      "zone": "zone-0003",
+      "label": "rs-0005",
+      "type": "MX",
+      "ttl": 1112,
+      "records": [
+        "30 mail-1953.example.com.",
+        "30 mail-1469.example.com."
+      ]
+    },
+    {
+      "name": "zone-0004-rs-0005",
+      "zone": "zone-0004",
+      "label": "_sip._tcp.rs-0005",
+      "type": "SRV",
+      "ttl": 2987,
+      "records": [
+        "20 91 3361 sip-2069.example.com.",
+        "10 46 52056 sip-8818.example.com."
+      ]
+    },
+    {
+      "name": "zone-0005-rs-0005",
+      "zone": "zone-0005",
+      "label": "rs-0005",
+      "type": "A",
+      "ttl": 1768,
+      "records": [
+        "203.0.113.195"
+      ],
+      "update": {
+        "ttl": 834,
+        "records": [
+          "203.0.113.48",
+          "198.51.100.64"
+        ]
+      }
+    }
+  ]
+}
