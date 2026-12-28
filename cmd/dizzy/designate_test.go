@@ -21,7 +21,6 @@ import (
 	"github.com/spf13/pflag"
 	"golang.org/x/net/dns/dnsmessage"
 
-	"github.com/B42Labs/dizzy/internal/config"
 	"github.com/B42Labs/dizzy/internal/designate"
 	"github.com/B42Labs/dizzy/internal/designate/dnstest"
 	designateplan "github.com/B42Labs/dizzy/internal/designate/plan"
@@ -403,9 +402,11 @@ func TestDesignateCommandFlags(t *testing.T) {
 	verbs := map[string][]string{
 		"generate": {"out", "scenario", "set"},
 		"apply":    {"dry-run", "keep-on-abort", "nameserver", "scenario", "set"},
-		"status":   {"run"},
-		"report":   {"allow-mismatch", "compare", "format", "run"}, // the shared builder's
-		"cleanup":  {"run", "run-id"},
+		"chaos": {"bucket-width", "churn-ratio", "duration", "max-interval", "max-parallel", "min-interval", "nameserver",
+			"no-cleanup", "scenario", "set", "target-fill", "update-ratio"},
+		"status":  {"run"},
+		"report":  {"allow-mismatch", "compare", "format", "run"}, // the shared builder's
+		"cleanup": {"run", "run-id"},
 	}
 	for _, sub := range cmd.Commands() {
 		if _, ok := verbs[sub.Name()]; !ok {
@@ -441,6 +442,7 @@ func TestDesignateCommandFlags(t *testing.T) {
 	}{
 		{[]string{"generate"}, `required flag(s) "scenario" not set`},
 		{[]string{"apply"}, `required flag(s) "scenario" not set`},
+		{[]string{"chaos"}, `required flag(s) "scenario" not set`},
 		{[]string{"status"}, `required flag(s) "run" not set`},
 		{[]string{"report"}, `required flag(s) "run" not set`},
 		{[]string{"cleanup"}, "exactly one of --run or --run-id is required"},
@@ -450,8 +452,11 @@ func TestDesignateCommandFlags(t *testing.T) {
 		{[]string{"generate", "--scenario", sample, "--set", "nokey"}, `invalid --set "nokey": want key=value`},
 		{[]string{"generate", "--scenario", sample, "--set", "resources.volumes=1"}, "unknown override key"},
 		{[]string{"generate", "--scenario", sample, "--set", "resources.zones=0"}, "recordsets"},
+		{[]string{"chaos", "--scenario", sample}, "duration"},
+		{[]string{"chaos", "--scenario", sample, "--duration", "1m", "--update-ratio", "2"}, "resize-ratio"},
 		// With every flag in order, the cloud is what is missing.
 		{[]string{"apply", "--scenario", sample}, "creating dns client"},
+		{[]string{"chaos", "--scenario", sample, "--duration", "1m"}, "creating dns client"},
 		{[]string{"cleanup", "--run-id", "a1b2c3d4"}, "creating dns client"},
 	} {
 		t.Run(strings.Join(tc.args, " "), func(t *testing.T) {
@@ -672,7 +677,7 @@ func TestDesignateRejectsBadNameserver(t *testing.T) {
 	f := newFakeDesignateCloud(t)
 	t.Chdir(t.TempDir())
 	scenario := writeScenario(t, sampleDesignateScenarioYAML)
-	for _, args := range [][]string{{"apply"}, {"apply", "--dry-run"}} {
+	for _, args := range [][]string{{"apply"}, {"apply", "--dry-run"}, {"chaos", "--duration", "1m"}} {
 		for value, want := range map[string]string{
 			":53": "empty host", "ns1.example.com:0": "is not a number from 1 to 65535",
 			"ns1.example.com:65536": "is not a number from 1 to 65535", "ns1.example.com:x": "is not a number from 1 to 65535",
@@ -840,12 +845,7 @@ func TestFinishAbortedDesignateApplyIncompleteTeardown(t *testing.T) {
 		"reclaim the rest with: designate cleanup --run "+path)
 	f.wantLive(sampleDesignateZones, 0)
 
-	gc, err := config.NewDNSClient(context.Background(), "tenant-ci")
-	if err != nil {
-		t.Fatalf("creating a client: %v", err)
-	}
-	client := designate.New(gc, rec.RunID, metrics.NewCollector(), designate.Options{})
-	err = finishAbortedDesignateApply(context.Background(), io.Discard, client, rec.RunID, "", nil, false, context.Canceled, 1, time.Second)
+	err = finishAbortedDesignateApply(context.Background(), io.Discard, designateTestClient(t, rec.RunID), rec.RunID, "", nil, false, context.Canceled, 1, time.Second)
 	wantError(t, err, "reclaim the rest with: designate cleanup --run-id "+rec.RunID)
 }
 
@@ -1057,7 +1057,7 @@ func TestDesignateRejectsForeignRecord(t *testing.T) {
 // operations are exported with their kind and under service=designate.
 func TestDesignateExport(t *testing.T) {
 	for name, build := range map[string]func(*globalOptions) *cobra.Command{
-		"apply": newDesignateApplyCmd,
+		"apply": newDesignateApplyCmd, "chaos": newDesignateChaosCmd,
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := newFakeDesignateCloud(t)
@@ -1093,7 +1093,11 @@ func TestDesignateExport(t *testing.T) {
 			cmd := build(opts)
 			cmd.SetOut(io.Discard)
 			cmd.SetErr(io.Discard)
-			cmd.SetArgs([]string{"--scenario", writeScenario(t, sampleDesignateScenarioYAML)})
+			args := []string{"--scenario", writeScenario(t, sampleDesignateScenarioYAML)}
+			if name == "chaos" {
+				args = append(args, "--duration", "1m", "--min-interval", "1ms", "--max-interval", "5ms")
+			}
+			cmd.SetArgs(args)
 			_ = cmd.ExecuteContext(ctx) // the interrupted apply fails, the others end well
 
 			mu.Lock()
