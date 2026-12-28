@@ -395,7 +395,11 @@ func opCount(agg metrics.Aggregate, typ string) (attempted, failed int) {
 // TestDesignateCommandFlags confirms the namespace offers its verbs, each with
 // exactly its flags, and that a command without its required ones is refused.
 func TestDesignateCommandFlags(t *testing.T) {
-	cmd := findSubcommand(newRootCmd(), "designate")
+	root := newRootCmd()
+	if !strings.Contains(strings.Join(strings.Fields(root.Long), " "), "Designate DNS zones") {
+		t.Errorf("the root help does not name Designate:\n%s", root.Long)
+	}
+	cmd := findSubcommand(root, "designate")
 	if cmd == nil {
 		t.Fatal("designate command not registered on root")
 	}
