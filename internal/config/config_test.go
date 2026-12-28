@@ -283,8 +283,9 @@ func credentialAuth(authURL string) string {
 // version document, and the key-manager client appends v1 to it. The
 // load-balancer endpoint carries no version either, as Octavia's catalog URL
 // does not, so the fake answers Octavia's version document as well, and the
-// load-balancer client appends v2.0 to it. The placement endpoint carries no
-// version, as Placement's catalog URL does not, and Placement serves its
+// load-balancer client appends v2.0 to it. The dns endpoint is the same case for
+// Designate, and the dns client appends v2 to it. The placement endpoint carries
+// no version, as Placement's catalog URL does not, and Placement serves its
 // resources below that URL, so the placement client appends nothing.
 type fakeCloud struct {
 	srv *httptest.Server
@@ -323,6 +324,8 @@ func newFakeCloud(t *testing.T) *fakeCloud {
 		fc.srv.URL+"/key-manager/"))
 	catalog = append(catalog, fmt.Sprintf(`{"type":"load-balancer","endpoints":[{"interface":"public","region":"RegionOne","url":%q}]}`,
 		fc.srv.URL+"/load-balancer/"))
+	catalog = append(catalog, fmt.Sprintf(`{"type":"dns","endpoints":[{"interface":"public","region":"RegionOne","url":%q}]}`,
+		fc.srv.URL+"/dns/"))
 	catalog = append(catalog, fmt.Sprintf(`{"type":"placement","endpoints":[{"interface":"public","region":"RegionOne","url":%q}]}`,
 		fc.srv.URL+"/placement/"))
 	token := `{"token":{"expires_at":"2030-01-01T00:00:00Z","project":{"id":"pid"},` +
@@ -361,6 +364,11 @@ func newFakeCloud(t *testing.T) *fakeCloud {
 	mux.HandleFunc("GET /load-balancer/{$}", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = fmt.Fprint(w, `{"versions":[{"id":"v2.0","status":"SUPPORTED"},{"id":"v2.27","status":"CURRENT"}]}`)
+	})
+	// Designate answers its unversioned root the same way.
+	mux.HandleFunc("GET /dns/{$}", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = fmt.Fprint(w, `{"versions":[{"id":"v2","status":"SUPPORTED"},{"id":"v2.4","status":"CURRENT"}]}`)
 	})
 	// Placement answers its root with its only major version and the
 	// microversion range it supports.
@@ -453,6 +461,7 @@ func TestConstructorsEnableReauth(t *testing.T) {
 		{"NewIdentityClient", NewIdentityClient},
 		{"NewImageClient", NewImageClient},
 		{"NewKeyManagerClient", NewKeyManagerClient},
+		{"NewDNSClient", NewDNSClient},
 		{"NewPlacementClient", NewPlacementClient},
 		{"NewComputeStack", computeClient},
 		{"NewLoadBalancerStack", loadBalancerClient},
@@ -508,6 +517,7 @@ func TestConstructorsUseHealthCheckedTransport(t *testing.T) {
 		{"NewIdentityClient", NewIdentityClient},
 		{"NewImageClient", NewImageClient},
 		{"NewKeyManagerClient", NewKeyManagerClient},
+		{"NewDNSClient", NewDNSClient},
 		{"NewPlacementClient", NewPlacementClient},
 		{"NewComputeStack", computeClient},
 		{"NewLoadBalancerStack", loadBalancerClient},
@@ -575,6 +585,49 @@ func TestNewKeyManagerClientWithoutEndpoint(t *testing.T) {
 	}
 	if !strings.HasPrefix(err.Error(), "creating key manager v1 client: ") {
 		t.Errorf("error %q does not start with %q", err.Error(), "creating key manager v1 client: ")
+	}
+	var notFound *gophercloud.ErrEndpointNotFound
+	if !errors.As(err, &notFound) {
+		t.Errorf("error %v does not wrap gophercloud.ErrEndpointNotFound", err)
+	}
+}
+
+// TestNewDNSClientResolvesV2 asserts the dns client accepts the unversioned
+// catalog URL Designate publishes and addresses its resources below v2/ of it.
+func TestNewDNSClientResolvesV2(t *testing.T) {
+	fc := newFakeCloud(t)
+	writeClouds(t, credentialAuth(fc.authURL()))
+
+	client, err := NewDNSClient(t.Context(), "fake")
+	if err != nil {
+		t.Fatalf("NewDNSClient: %v", err)
+	}
+	if want := fc.srv.URL + "/dns/"; client.Endpoint != want {
+		t.Errorf("dns endpoint = %q, want %q", client.Endpoint, want)
+	}
+	if got, want := client.ServiceURL("zones"), fc.srv.URL+"/dns/v2/zones"; got != want {
+		t.Errorf("zones URL = %q, want %q", got, want)
+	}
+}
+
+// TestNewDNSClientWithoutEndpoint asserts a cloud whose catalog offers no dns
+// endpoint for the entry's region fails in the constructor with the wrapped
+// endpoint lookup error.
+func TestNewDNSClientWithoutEndpoint(t *testing.T) {
+	fc := newFakeCloud(t)
+	t.Setenv("OS_REGION_NAME", "")
+	t.Setenv("OS_INTERFACE", "")
+	writeCloudsWith(t, "region_name: RegionTwo\n", credentialAuth(fc.authURL()))
+
+	client, err := NewDNSClient(t.Context(), "fake")
+	if err == nil {
+		t.Fatalf("NewDNSClient = %v, want an error", client)
+	}
+	if client != nil {
+		t.Errorf("expected nil client on error, got %v", client)
+	}
+	if !strings.HasPrefix(err.Error(), "creating dns v2 client: ") {
+		t.Errorf("error %q does not start with %q", err.Error(), "creating dns v2 client: ")
 	}
 	var notFound *gophercloud.ErrEndpointNotFound
 	if !errors.As(err, &notFound) {
