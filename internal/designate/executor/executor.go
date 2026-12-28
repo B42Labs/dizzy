@@ -5,7 +5,8 @@
 // answers a write before the nameservers have it, so every stage waits for what
 // it wrote to become ACTIVE. The recordset and the update stage hold all writes
 // to one zone in one work item, because one wait then covers them all; different
-// zones proceed concurrently up to a configurable limit. The created resources
+// zones proceed concurrently up to a configurable limit. A recordset the plan
+// marks for a lookup is then asked for on the nameservers. The created resources
 // and the timing the Designate wrappers record are the hand-off surface a later
 // run record and cleanup consume.
 package executor
@@ -33,8 +34,8 @@ const (
 	maxAttempts    = 5
 )
 
-// Designate is the write-and-wait surface the executor drives. It is the single
-// ports-and-adapters seam to the cloud: *designate.Client satisfies it in
+// Designate is the write, wait, and lookup surface the executor drives. It is the
+// single ports-and-adapters seam to the cloud: *designate.Client satisfies it in
 // production and a fake satisfies it in tests.
 type Designate interface {
 	CreateZone(ctx context.Context, z plan.Zone, suffix string) (resource.Resource, error)
@@ -42,6 +43,7 @@ type Designate interface {
 	CreateRecordset(ctx context.Context, rs plan.Recordset, zoneID, suffix string) (resource.Resource, error)
 	UpdateRecordset(ctx context.Context, r resource.Resource, zoneID string, want plan.Recordset) error
 	WaitForRecordsets(ctx context.Context, zoneID string, writes []designate.Write) ([]time.Time, error)
+	LookupRecordset(ctx context.Context, r resource.Resource, zoneID string, want plan.Recordset, active time.Time) error
 }
 
 // The production *designate.Client must satisfy the seam.
@@ -56,16 +58,21 @@ type Result struct {
 // Apply creates the plan's zones, creates its recordsets, and sends its updates
 // in three strictly ordered stages. The zone stage runs one work item per zone,
 // the other two one per zone that has recordsets or updates; such an item sends
-// its writes one after another and then waits once for all of them. Up to
-// concurrency work items run at once. Designate accepts concurrent writes to one
-// zone, so the grouping serves the shared wait and is no lock.
+// its writes one after another, waits once for all of them, and looks up the
+// marked ones. Up to concurrency work items run at once. Designate accepts
+// concurrent writes to one zone, so the grouping serves the shared wait and is no
+// lock.
 //
-// Every write is retried on transient errors, and opTimeout bounds each attempt
-// and each wait on its own. The first quota error, or any non-retryable error,
-// stops the run and is returned along with the resources created so far; ctx
-// cancellation returns ctx.Err().
+// The lookups of one zone run beside each other, because one after another they
+// would add their own waiting to the delay they measure. That pool is its own, up
+// to concurrency per work item, so as many as concurrency squared can run at once.
+//
+// Every write and every lookup is retried on transient errors, and opTimeout
+// bounds each attempt and each wait on its own. The first quota error, or any
+// non-retryable error, stops the run and is returned along with the resources
+// created so far; ctx cancellation returns ctx.Err().
 func Apply(ctx context.Context, c Designate, p *plan.Plan, concurrency int, opTimeout time.Duration) (*Result, error) {
-	e := &applier{c: c, opTimeout: opTimeout}
+	e := &applier{c: c, concurrency: concurrency, opTimeout: opTimeout}
 	result := &Result{}
 
 	// Stage 1: zones.
@@ -117,8 +124,9 @@ func Apply(ctx context.Context, c Designate, p *plan.Plan, concurrency int, opTi
 
 // applier carries the apply-wide configuration shared by the stage helpers.
 type applier struct {
-	c         Designate
-	opTimeout time.Duration
+	c           Designate
+	concurrency int
+	opTimeout   time.Duration
 }
 
 // provisionZone creates a zone (retrying transient errors) and waits for it to
@@ -158,26 +166,41 @@ func groupByZone(zones []resource.Resource, recordsets []plan.Recordset) []zoneG
 }
 
 // writeZone sends the writes of one work item one after another through send
-// (retrying transient errors), logging done for each, and then waits once until
-// all of them are ACTIVE. It stops at the first error and returns the recordsets
-// it wrote before that.
+// (retrying transient errors), logging done for each, waits once until all of
+// them are ACTIVE, and looks up the marked ones. It stops at the first error and
+// returns the recordsets it wrote before that.
 func (e *applier) writeZone(ctx context.Context, g zoneGroup, done string, send func(context.Context, plan.Recordset) (resource.Resource, error)) ([]resource.Resource, error) {
 	var (
 		written []resource.Resource
 		writes  []designate.Write
+		marked  []int // the recordsets to look up
 	)
-	for _, rs := range g.recordsets {
+	for i, rs := range g.recordsets {
 		r, err := e.write(ctx, done, func(ctx context.Context) (resource.Resource, error) { return send(ctx, rs) })
 		if err != nil {
 			return written, err
 		}
 		written = append(written, r)
 		writes = append(writes, designate.Write{Recordset: r, Answered: time.Now()})
+		if rs.Lookup {
+			marked = append(marked, i)
+		}
 	}
-	return written, e.wait(ctx, g.zone, func(ctx context.Context) error {
-		_, err := e.c.WaitForRecordsets(ctx, g.zone.ID, writes)
+	var active []time.Time
+	err := e.wait(ctx, g.zone, func(ctx context.Context) error {
+		var err error
+		active, err = e.c.WaitForRecordsets(ctx, g.zone.ID, writes)
 		return err
 	})
+	if err != nil {
+		return written, err
+	}
+	_, err = runStage(ctx, marked, e.concurrency, func(ctx context.Context, i int) (struct{}, error) {
+		return struct{}{}, WithRetry(ctx, e.opTimeout, func(ctx context.Context) error {
+			return e.c.LookupRecordset(ctx, written[i], g.zone.ID, g.recordsets[i], active[i])
+		})
+	})
+	return written, err
 }
 
 // write runs one write through the retry policy, logs done for it, and returns
@@ -292,10 +315,11 @@ dispatch:
 
 // WithRetry runs fn, bounding each attempt with opTimeout, and retries transient
 // errors with exponential backoff up to maxAttempts. It returns immediately on
-// success and on any non-retryable error, a quota rejection and a propagation
-// failure included. It starts no attempt once ctx is done, and backoff sleeps
-// honor it too. It is exported so the churn graph and the commands run their
-// operations through the same backoff policy the apply path uses.
+// success and on any non-retryable error, a quota rejection, a propagation
+// failure, and a failed lookup included. It starts no attempt once ctx is done,
+// and backoff sleeps honor it too. It is exported so the churn graph and the
+// commands run their operations through the same backoff policy the apply path
+// uses.
 func WithRetry(ctx context.Context, opTimeout time.Duration, fn func(context.Context) error) error {
 	backoff := retryBaseDelay
 	for attempt := 1; ; attempt++ {

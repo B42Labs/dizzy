@@ -22,6 +22,7 @@ import (
 	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
 	"go.opentelemetry.io/otel/sdk/metric/metricdata"
 
+	"github.com/B42Labs/dizzy/internal/designate/dnstest"
 	"github.com/B42Labs/dizzy/internal/designate/plan"
 	"github.com/B42Labs/dizzy/internal/metrics"
 	"github.com/B42Labs/dizzy/internal/resource"
@@ -179,7 +180,7 @@ var (
 func (f *fakeAPI) client(t *testing.T) (*Client, *metrics.Collector) {
 	t.Helper()
 	m := metrics.NewCollector()
-	return New(f.service(t, projectToken), testRun, m), m
+	return New(f.service(t, projectToken), testRun, m, Options{}), m
 }
 
 // zoneJSON renders a zone of testProject as Designate does.
@@ -278,6 +279,8 @@ func TestErrKind(t *testing.T) {
 	}{
 		{"nil", nil, ""},
 		{"ErrPropagation", fmt.Errorf("x: %w", ErrPropagation), "propagation_error"},
+		{"ErrMismatch", fmt.Errorf("x: %w", ErrMismatch), "mismatch"},
+		{"ErrNoAnswer", fmt.Errorf("x: %w", ErrNoAnswer), "no_answer"},
 		{"ErrQuota", fmt.Errorf("x: %w", ErrQuota), "quota"},
 		{"ErrNoProject", ErrNoProject, "other"},
 		{"413", respErr(413), "quota"},
@@ -323,6 +326,8 @@ func TestIsRetryable(t *testing.T) {
 		"501":                respErr(501),
 		"ErrQuota":           ErrQuota,
 		"ErrPropagation":     ErrPropagation,
+		"ErrMismatch":        ErrMismatch,
+		"ErrNoAnswer":        ErrNoAnswer,
 		"ErrNoProject":       ErrNoProject,
 		"refused connection": refused(t),
 		"deadline":           context.DeadlineExceeded,
@@ -413,7 +418,7 @@ func TestNullAnswers(t *testing.T) {
 	if _, exists, err := c.ObserveRecordset(ctx, rs1, "z1"); exists || !errors.Is(err, errNoRecordset) {
 		t.Errorf("ObserveRecordset() = %v, %v, want errNoRecordset", exists, err)
 	}
-	if err := c.WaitForZone(deadline(t, 20*time.Millisecond), zone); !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), errNoZone.Error()) {
+	if err := c.WaitForZone(deadline(t, 150*time.Millisecond), zone); !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), errNoZone.Error()) {
 		t.Errorf("WaitForZone() = %v, want a deadline that names the last poll", err)
 	}
 }
@@ -431,7 +436,9 @@ func TestOperationLabels(t *testing.T) {
 		"GET " + rsPath:      {{200, rsJSON("r1", recordsetName, "ERROR", "CREATE", rsStamp, 300, "192.0.2.1")}},
 		"PUT " + rsPath:      {{202, rsJSON("r1", recordsetName, "PENDING", "UPDATE", rsStamp, 300, "192.0.2.1")}},
 		"DELETE " + rsPath:   {{202, ""}},
+		"GET " + nsPath:      {listing("ns1.")},
 	})
+	resolving(t, map[string][]string{"ns1.": {dnstest.New(t, serving(t, plannedRS)).Addr()}})
 	ctx := fastPolls(t)
 	for _, tc := range []struct {
 		name string
@@ -459,6 +466,7 @@ func TestOperationLabels(t *testing.T) {
 			_, err := c.WaitForRecordsets(ctx, "z1", []Write{{Recordset: rs1, Answered: time.Now()}})
 			return wantPropagation(err)
 		}, []string{"recordset/list"}},
+		{"LookupRecordset", func(c *Client) error { return lookup(ctx, c, time.Now()) }, []string{"nameserver/list", "recordset/lookup"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c, _ := f.client(t)

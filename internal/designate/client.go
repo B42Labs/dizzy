@@ -2,6 +2,7 @@
 // a Designate plan against a real cloud. It is the ports-and-adapters seam to
 // OpenStack for DNS: dizzy creates primary zones and the recordsets in them, and
 // waits after every write until Designate reports the change on its nameservers.
+// A lookup then asks those nameservers over DNS for what was written.
 //
 // Designate has neither tags nor metadata, so a run is identified by a name and
 // a stamp in the description, both sent with the create: a zone is named
@@ -72,24 +73,30 @@ var ErrNoProject = errors.New("designate: project id unavailable from the auth r
 // Client wraps the authenticated service client a Designate run drives, binding
 // every created resource to a run id and recording timing into a Collector.
 type Client struct {
-	gc      *gophercloud.ServiceClient
-	runID   string
-	metrics *metrics.Collector
-	tel     *telemetry.Telemetry
+	gc          *gophercloud.ServiceClient
+	runID       string
+	metrics     *metrics.Collector
+	tel         *telemetry.Telemetry
+	nameservers []Nameserver // what lookups ask; empty for the zone's own
 
-	// mu guards pending, because the executor creates from several goroutines at
-	// once.
+	// mu guards the maps below, because the executor writes from several goroutines
+	// at once.
 	mu sync.Mutex
 	// pending holds, under string(kind) + "/" + the cloud name, the creates whose
 	// answer was lost and whose object a lookup did not find yet. The next create
 	// of the name takes the entry and looks the name up before it posts.
 	pending map[string]struct{}
+	// listed holds, by zone ID, the nameservers lookups asked Designate for.
+	listed map[string]*listedServers
 }
 
-// New returns a Client that names and stamps resources for runID and records
-// timing into m.
-func New(gc *gophercloud.ServiceClient, runID string, m *metrics.Collector) *Client {
-	return &Client{gc: gc, runID: runID, metrics: m, pending: map[string]struct{}{}}
+// New returns a Client that names and stamps resources for runID, records timing
+// into m, and looks recordsets up as opts says.
+func New(gc *gophercloud.ServiceClient, runID string, m *metrics.Collector, opts Options) *Client {
+	return &Client{
+		gc: gc, runID: runID, metrics: m, nameservers: opts.Nameservers,
+		pending: map[string]struct{}{}, listed: map[string]*listedServers{},
+	}
 }
 
 // SetTelemetry attaches an OTEL export seam so each timed call and readiness
@@ -179,6 +186,10 @@ func errKind(err error) string {
 		return ""
 	case errors.Is(err, ErrPropagation):
 		return ErrKindPropagation
+	case errors.Is(err, ErrMismatch):
+		return ErrKindMismatch
+	case errors.Is(err, ErrNoAnswer):
+		return ErrKindNoAnswer
 	case isQuota(err):
 		return "quota"
 	case errors.Is(err, context.DeadlineExceeded):
@@ -202,8 +213,8 @@ func errKind(err error) string {
 
 // IsRetryable reports whether err is a transient failure worth retrying: a 5xx a
 // second attempt can get past, or a 429 rate-limit. A 409 is not one, because
-// Designate answers it only to a duplicate. A quota rejection (413) and a
-// propagation failure are not either.
+// Designate answers it only to a duplicate. A quota rejection (413), a
+// propagation failure, and a failed lookup are not either.
 func IsRetryable(err error) bool {
 	switch httpStatus(err) {
 	case 429, 500, 502, 503, 504:
