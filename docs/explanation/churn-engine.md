@@ -98,6 +98,25 @@ another and a refused write reads the generation again before it is resent. The
 custom resource classes and traits are a scaffold like Keystone's domains and
 roles: `placement chaos` creates them before the churn and never churns them.
 
+Designate's graph also has two kinds of nodes: a zone, which has no parent, and
+a recordset, parented on its zone. A zone's create completes when the zone is
+`ACTIVE`, and its delete when the zone is gone, since until then it holds its
+name and counts against the quota. A recordset's create completes when the
+recordset itself is `ACTIVE`. The zone's status cannot stand in for it, because
+the zone goes back to `PENDING` with every write to one of its recordsets. The
+nodes share no gate: Designate accepts concurrent recordset writes in a zone, so
+the recordsets of one zone are written in parallel.
+
+`ACTIVE` means that the nameservers Designate polls serve the change. When the
+plan marks a recordset for a lookup, its create and its update go on from there:
+dizzy asks each of the zone's nameservers, or each one given with
+`--nameserver`, until all of them answer with the planned data, and records the
+delay since `ACTIVE`. The bundled profiles mark no recordset. A recordset
+created again carries the data its earlier instance was created with, so a
+nameserver that still serves that instance matches at once, and the delay of a
+repeated create can read too low. The delay of an update does not, since its
+data is new.
+
 ## Keeping the population honest
 
 A naive "flip a coin, create or delete" walk does one of two bad things: it
@@ -219,16 +238,27 @@ A Placement provider is adopted on the same grounds. dizzy chooses its UUID, so
 the lookup after a 409 for a duplicate name reads exactly one provider, and a
 provider under that UUID with the expected name can only be this node's.
 
+Designate follows the lookup rules of a server, without a create token: it
+refuses a second zone or recordset of one name, so the exact name and the run's
+stamp identify the object. It answers 409 only to a duplicate, so a 409 is
+looked up once as well, and a match is adopted. Unlike Keystone's, that create
+stays a failed call with `http_409` in the metrics, followed by one `list`. An
+object Designate is already deleting is not adopted. A recordset must also hold
+the planned records and TTL, because an earlier instance whose delete failed can
+still hold the name with its updated records. The create then fails with the
+409, and the next one first tries to delete that instance again.
+
 ## Mutations
 
 Create and delete change the population. Some interesting operations don't.
 
 Cinder's **extend**, Keystone's **authentications**, Nova's **server lifecycle**,
 Glance's **image lifecycle**, Barbican's **read-backs**, Octavia's
-**admin-state toggle**, and Placement's **inventory update** are modeled as
-*mutations*: with probability `resize_ratio` (or `token_ratio`,
-`lifecycle_ratio`, `retrieve_ratio`, or `update_ratio`), a churn step mutates an
-existing resource instead of changing the population. A volume is extended to its
+**admin-state toggle**, Placement's **inventory update**, and Designate's
+**recordset update** are modeled as *mutations*: with probability `resize_ratio`
+(or `token_ratio`, `lifecycle_ratio`, `retrieve_ratio`, or `update_ratio`), a
+churn step mutates an existing resource instead of changing the population. A
+volume is extended to its
 plan's target; a user with a live project assignment authenticates for a scoped
 token, or dizzy authenticates with a live application credential or, as its
 trustee, with a live trust; a live server is stop/started,
@@ -242,7 +272,9 @@ plan's; a live consumer is looked up in its container's consumer list. A live
 listener or member is set to `admin_state_up=false` and back to `true`, and
 each change waits until its load balancer is `ACTIVE` again. A live provider the
 plan marks for it has its inventory totals changed in place, never below what
-the plan claims from it.
+the plan claims from it. A live recordset with a planned update gets its new
+records and TTL, and the change waits until the recordset is `ACTIVE` again. An
+update drawn for a recordset whose create failed is counted but not sent.
 
 Keystone's mutation covers three authentications: the token issue and the
 authentications with an application credential and with a trust.
@@ -260,18 +292,22 @@ above are unaffected. They still count against the per-tick fan-out, since they
 are API calls like any other.
 
 A failed mutation counts as an error in the statistics, like any failed call,
-and does not fail the run. The one exception is a Barbican read-back that
-returns data that differs from what was written: the run still goes on to its
-end and tears down, but `barbican chaos` then exits non-zero, because a
-mismatch is a correctness failure, not a latency one.
+and does not fail the run. There are three exceptions. When a Barbican read-back
+returns data that differs from what was written, the run still goes on to its
+end and tears down, but `barbican chaos` then exits non-zero, because a mismatch
+is a correctness failure, not a latency one. `horizon chaos` ends the same way
+when Horizon rejected a login or answered a step with something its status does
+not promise. So does `designate chaos` when a lookup failed, after a create as
+well as after an update, because a nameserver had not answered with the planned
+data within `--timeout`.
 
 Each resource *instance* is mutated at most once per lifetime — a volume is
 extended to its planned target and not further, a grant issues one token, an
 application credential or trust is used to authenticate once, a server runs
 its planned lifecycle once, an image runs its planned lifecycle once, a secret,
 an ACL or a consumer is read back once, a listener or member is disabled and
-re-enabled once, a provider's inventories are updated once — and is re-armed
-when it is deleted and recreated.
+re-enabled once, a provider's inventories are updated once, a recordset gets its
+planned update once — and is re-armed when it is deleted and recreated.
 For Cinder this is what keeps a week-long soak's gigabyte consumption inside the
 envelope that the quota pre-check validated (the sum of planned final sizes),
 rather than growing without bound.

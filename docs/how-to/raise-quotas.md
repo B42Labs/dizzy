@@ -1,9 +1,9 @@
 # Deal with the quota pre-check
 
-`neutron apply`, `cinder apply`, `nova apply`, `barbican apply`, and
-`octavia apply` compare the expanded plan against your project's quotas
-**before creating anything**, and abort with an itemized message if the quotas
-are too low:
+`neutron apply`, `cinder apply`, `nova apply`, `barbican apply`,
+`octavia apply`, and `designate apply` compare the expanded plan against your
+project's quotas **before creating anything**, and abort with an itemized
+message if the quotas are too low:
 
 > `glance apply` runs **no** quota pre-check. Glance exposes no project-quota API
 > to compare a plan against — its image count and per-image size caps are
@@ -63,6 +63,14 @@ load-balancer client:
 ```console
 $ openstack loadbalancer quota set --loadbalancer <n> --listener <n> \
     --pool <n> --member <n> --healthmonitor <n> <project>
+```
+
+For Designate, the names are `zones`, `zone_recordsets`, `zone_records`, and
+`recordset_records`, the keys of Designate's project quotas. Written with
+hyphens, they are the flags of the DNS client:
+
+```console
+$ openstack dns quota set --project-id <id> --zones 50
 ```
 
 ## Option 2: Shrink the plan
@@ -146,12 +154,33 @@ balancers already in the project are not counted. The Neutron networks,
 subnets, and VIP ports a run consumes are *not* pre-checked, as for Nova's
 companion resources. The executor's quota fast-fail is the backstop there.
 
+For Designate, the pre-check counts **zones**, the **recordsets** and
+**records** of the plan's largest zone, and the **records** of its largest
+recordset. Designate's defaults are 10 zones, 500 recordsets and 500 records
+per zone, and 20 records per recordset. A negative limit means unlimited and
+never blocks. The largest zone needs 2 recordsets on top of the planned ones,
+because Designate counts the SOA and NS recordsets it adds itself. A recordset
+the plan updates counts with the larger of its two record sets. Zones already
+in the project count too, including those still being deleted, but not those
+another project shares with this one. The message shows how many are left:
+
+```
+error: plan exceeds project quota; raise these quotas before applying:
+zones need 20, available 7 (limit 10, used 3)
+```
+
+The bundled `small`, `medium` and `large` profiles need 5, 20 and 50 zones, and
+stay within the other three defaults. `designate chaos` and each iteration of
+`designate monitor` run the same check. At startup the monitor compares the
+plan with the limits alone, so a restarted monitor can still reclaim the zones
+of a killed one.
+
 ## When the pre-check cannot run
 
 If the project cannot read its own quota, the pre-check **fails open**: it logs a
 warning and proceeds. The executor's quota fast-fail is the backstop — the first
-over-quota response from the API (HTTP 409 for Neutron, HTTP 413 for Cinder,
-HTTP 403 for Nova) stops the run immediately rather than retrying.
+over-quota response from the API (HTTP 409 for Neutron, HTTP 413 for Cinder and
+Designate, HTTP 403 for Nova) stops the run immediately rather than retrying.
 
 Barbican's pre-check reads its quotas with Cinder's policy. A denied read (HTTP
 403) logs `quota pre-check skipped: quota read denied` and proceeds; any other
@@ -169,6 +198,14 @@ warning; any other read failure aborts the apply with
 answers an over-quota create with HTTP 403 as well, with a body that reads
 `Quota has been met`, so the executor counts it as `quota`, while a 403 from
 Octavia's policy stops the run as `http_403`.
+
+Designate's pre-check reads the quotas and lists the project's zones. A project
+id the auth result does not carry, or a denied read (HTTP 403) of either, skips
+the pre-check with a warning; any other read failure aborts the run with
+`reading Designate quotas for pre-check: …` before anything is created. A plan
+without zones needs no quota and sends no request. Designate answers an
+over-quota create with HTTP 413, which the executor counts as `quota`, while a
+403 from Designate's policy stops the run as `http_403`.
 
 The pre-check exists to give a good error message early, not to be a second
 authorization system. It must never refuse work the cloud would have allowed.

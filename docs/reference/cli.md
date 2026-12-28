@@ -1,8 +1,8 @@
 # CLI reference
 
 A single binary, `dizzy`, with one command namespace per OpenStack service:
-`neutron`, `cinder`, `keystone`, `nova`, `glance`, `barbican`, `octavia`, and
-`placement`. Each of them offers the same verbs.
+`neutron`, `cinder`, `keystone`, `nova`, `glance`, `barbican`, `octavia`,
+`placement`, and `designate`. Each of them offers the same verbs.
 
 | Verb | Touches the API | Purpose |
 |---|---|---|
@@ -20,16 +20,16 @@ stub that returns "not implemented yet").
 `keystone` additionally has `pressure`, a closed-loop load on Keystone's token
 validation, revocation and role listings; see [`pressure`](#pressure).
 
-A ninth namespace, `mix`, runs several workload personas side by side in one
+A tenth namespace, `mix`, runs several workload personas side by side in one
 churn run. It has its own subset of the verbs; see
 [The `mix` namespace](#the-mix-namespace).
 
-A tenth namespace, `c5c3`, orders Keystone resources from Cobalt Core's
+An eleventh namespace, `c5c3`, orders Keystone resources from Cobalt Core's
 c5c3-operator as Kubernetes custom resources and checks in Keystone what the
 operator made of them. It has six of the verbs, all but `chaos`; see
 [The `c5c3` namespace](#the-c5c3-namespace).
 
-An eleventh namespace, `horizon`, logs in to the Horizon dashboard the way a
+A twelfth namespace, `horizon`, logs in to the Horizon dashboard the way a
 browser does, loads pages, switches project and logs out, and checks every
 response. It has all seven verbs and takes `--horizon-url`; see
 [The `horizon` namespace](#the-horizon-namespace).
@@ -147,12 +147,13 @@ Namespace-specific flags:
 | `--roles <csv>` | `keystone` | Existing roles to reuse in domain-manager mode (default `member,reader`; ignored in admin mode) |
 | `--privilege auto\|admin` | `placement` | What a denied privilege pre-check does: `auto`, the default, stops the run; `admin` warns and goes on |
 | `--resource-classes custom\|standard` | `placement` | `custom`, the default, gives the providers resource classes of dizzy's own. `standard` maps the plan's classes to `VCPU`, `MEMORY_MB` and `DISK_GB`, and Nova can then schedule real servers onto them; lab clouds only |
+| `--nameserver <host[:port]>` | `designate` | Nameserver to ask in every lookup instead of the ones Designate lists for the zone; port 53 unless given; repeatable. Name authoritative servers, not a caching resolver, which counts down the TTL dizzy compares. If the plan marks no recordset for a lookup, the flag has no effect and logs a warning |
 | `--horizon-url <url>` | `horizon` | Base URL of the Horizon dashboard, including its `WEBROOT` path if any; required without `--dry-run` |
 
-`neutron apply`, `cinder apply`, `nova apply`, `barbican apply`, and
-`octavia apply` run a read-only **quota pre-check** against the expanded plan
-and abort with an itemized message before creating anything if the quotas are
-insufficient.
+`neutron apply`, `cinder apply`, `nova apply`, `barbican apply`,
+`octavia apply`, and `designate apply` run a read-only **quota pre-check**
+against the expanded plan and abort with an itemized message before creating
+anything if the quotas are insufficient.
 `keystone apply` and `placement apply` run a read-only **privilege pre-check**
 instead, since Keystone has no default per-resource quotas and Placement no
 quotas at all. `glance apply` runs **no**
@@ -293,6 +294,52 @@ The command needs microversion 1.38 (Xena) and a project-scoped token with the
 all three before the first write; see
 [Privilege models](../explanation/privilege-model.md#placement-one-role-no-tiers).
 
+`designate apply` creates primary zones and fills them with recordsets of the
+types A, AAAA, CNAME, TXT, MX and SRV, in three stages in order. It creates the
+zones and waits until each is `ACTIVE`. It creates the recordsets of each zone
+one after another and waits once per zone until all of them are `ACTIVE`. Last,
+it sends new records and a new TTL to the recordsets the plan marks for an
+update, and waits once per zone again. Up to `--concurrency` zones proceed in
+parallel. Each write records its own time-to-ready, under `zone` or `recordset`.
+A zone or recordset that reaches `ERROR` fails the run as `propagation_error`
+without a retry.
+
+Every zone is created below the scenario's `zone_suffix`, `dizzy.test.` in the
+bundled profiles. Pass `--set zone_suffix=<domain>.` on a cloud that allows only
+certain top-level domains, or where another project owns a parent zone of the
+suffix.
+
+With its default settings, Designate reports a nameserver it cannot reach as
+`ERROR` only after 2.5 to 4.5 minutes, longer than the default `--timeout` of
+`1m`. A write still `PENDING` at the deadline fails the run with an error that
+says to raise `--timeout`. Pass `--timeout 5m` to see Designate's own `ERROR`.
+
+With `distribution.lookup_ratio` above 0, which no bundled profile sets, the
+plan marks a share of the recordsets for a lookup. After each create and update
+of a marked recordset has turned `ACTIVE`, dizzy asks every nameserver of the
+zone over DNS until each one answers with the planned records and TTL, and
+records how long after `ACTIVE` that took. Without `--nameserver` it asks the
+nameservers Designate lists for the zone, so this host has to resolve their
+names and reach their port 53. A nameserver that answered by the `--timeout`
+deadline, but never with the planned records and TTL, fails the run as
+`mismatch`, and one that never answered fails it as `no_answer`. An `NXDOMAIN`,
+`SERVFAIL` or `REFUSED` counts as an answer, and a lookup with both failures
+counts as `mismatch`. The lookups of one zone run up to `--concurrency` at once,
+inside up to `--concurrency` zones.
+
+The quota pre-check counts the zones already in the project against the `zones`
+quota and names what is left, e.g.
+`plan exceeds project quota; raise these quotas before applying: zones need 20, available 7 (limit 10, used 3)`.
+It compares the recordsets and records of the plan's largest zone, and the
+records of its largest recordset, with their limits, and counts 2 recordsets on
+top of the planned ones for the SOA and NS Designate adds. Designate's default
+is 10 zones, so `medium` needs its `zones` quota raised to 20 and `large` to 50.
+A token without a project or a denied read (HTTP 403) skips the pre-check with a
+warning; any other read failure aborts the run before anything is created. A
+write refused with HTTP 413 during the run counts as `quota` and stops the run
+without a retry. Designate's default policy lets a project `member` do
+everything the command needs.
+
 **On interrupt.** SIGINT/SIGTERM writes the run record first, then tears the
 partial topology down in reverse dependency order, logs the deletion count, and
 exits non-zero naming the run id. A second signal aborts hard, leaving the record
@@ -346,10 +393,12 @@ Namespace-specific:
 | `--update-ratio <float>` | `octavia` | `0.3` | Probability per churn step of setting a live listener or member to `admin_state_up=false` and back to `true`; `0` disables |
 | `--query-ratio <float>` | `placement` | `0.5` | Probability per churn step of one allocation-candidate query; `0` disables |
 | `--lifecycle-ratio <float>` | `placement` | `0.3` | Probability per churn step that sends no query of changing the inventory totals of a live provider in place; `0` disables |
+| `--update-ratio <float>` | `designate` | `0.3` | Probability per churn step of giving a live recordset the new records and TTL its plan holds, at most once per lifetime; `0` disables |
 | `--browse-ratio <float>` | `horizon` | `0.3` | Probability per churn step that a live session browses: loads its pages and switches project as its plan says, at most once per login; `0` disables |
 | `--horizon-url <url>` | `horizon` | | As for `apply`; required |
 | `--privilege`, `--domain`, `--roles` | `keystone` | | As for `apply` |
 | `--privilege` | `placement` | `auto` | As for `apply` |
+| `--nameserver <host[:port]>` | `designate` | | As for `apply` |
 
 `barbican chaos` churns stored secrets, containers, ACLs and consumers and
 never touches the plan's orders. A container is created only while the secrets
@@ -426,6 +475,31 @@ second total, never below what the plan claims from it. The churn
 always uses dizzy's own resource classes; `--resource-classes` exists on `apply`
 alone. Do not run it while a `placement monitor --reclaim-orphans` runs on the
 same cloud, from whatever project.
+
+`designate chaos` churns zones and recordsets. A recordset is created only
+while its zone is live, and a zone is deleted only once its recordsets are
+gone. Recordsets of one zone are written in parallel. Each create and update
+waits until the zone or recordset it wrote is `ACTIVE`, and each delete until
+Designate answers 404. A zone or recordset that reaches `ERROR` fails that
+operation as `propagation_error`, and the churn goes on. Before it creates
+anything, the command runs the quota pre-check of `designate apply` against the
+whole plan; an abort there writes no run record. Pass `--timeout 5m` to see
+Designate's own `ERROR`, as for `apply`.
+
+With probability `--update-ratio` per churn step, the command sends a live
+recordset the new records and TTL its plan holds. Only the recordsets the plan
+marks for an update, a share set by `distribution.update_ratio`, can get one,
+each at most once per lifetime. A draw that finds none left to update creates or
+deletes instead. An update drawn for a recordset whose create failed is counted
+but not sent.
+
+A recordset marked for a lookup is looked up after its create and after its
+update, as in `apply`. A failed lookup does not stop the churn: the run
+finishes, tears down unless `--no-cleanup` is set, and then exits non-zero. The
+run record's `error` names the counts, e.g.
+`nameserver lookups failed (run <id>): 2 mismatch, 1 no answer`. The leak check
+lists the run's zones by name and stamp, as `designate cleanup` does.
+Recordsets go with their zone.
 
 By default a churn run tears its resources down at the end **or when
 interrupted**, then runs a leak check. `--no-cleanup` is the single opt-out,
@@ -922,6 +996,7 @@ Namespace-specific:
 | `--privilege`, `--domain`, `--roles` | `keystone` | As for `apply` |
 | `--reclaim-orphans` | `placement` | Before each iteration, delete the providers, allocations, traits and resource classes of **every** dizzy run on the cloud (off by default) |
 | `--privilege` | `placement` | As for `apply` |
+| `--nameserver <host[:port]>` | `designate` | As for `apply` |
 | `--reclaim-orphans` | `horizon` | Before each iteration of a plan with users, delete the `dizzyhorizon-` users and projects of **every** run on the cloud (off by default) |
 | `--horizon-url <url>` | `horizon` | As for `apply`; required |
 
@@ -940,9 +1015,10 @@ across iterations. To broaden coverage, run several monitors with different
 `--seed` values.
 
 > **Do not run `monitor` concurrently with another `dizzy` run in the same
-> project.** For `neutron`, `cinder`, `nova`, `glance`, `barbican`, and
-> `octavia` the pre-flight sweep is always on and reclaims any tester-created
-> resource in the project, so it would tear a concurrent run down mid-flight.
+> project.** For `neutron`, `cinder`, `nova`, `glance`, `barbican`, `octavia`,
+> and `designate` the pre-flight sweep is always on and reclaims any
+> tester-created resource in the project, so it would tear a concurrent run down
+> mid-flight.
 > For `keystone` the equivalent sweep is opt-in via `--reclaim-orphans`, and
 > because an admin token lists cloud-wide it is only safe when no other `dizzy`
 > process targets the cloud at all. For `horizon` the sweep is opt-in via
@@ -1013,6 +1089,20 @@ The `iteration complete` log line carries how many are pending, and each one
 dropped or still pending at shutdown is logged with its
 `dizzy placement cleanup --run-id <id>` command.
 
+`designate monitor` needs a project-scoped credential: when the auth result
+names no project, it exits before the first iteration, because its sweep never
+lists beyond the token's project. The sweep takes every zone of the project
+whose name starts with `dizzy-` and whose description carries dizzy's stamp,
+whatever run created it, and waits until each is gone. At startup the command
+compares the plan with the quota limits alone and exits when the plan exceeds
+them. That check ignores the zones already in the project, so a restarted
+monitor can reclaim the zones of a killed run even when they fill the quota.
+Each iteration then runs the pre-check of `designate apply` after its sweep,
+where existing zones count, and a refusal fails that iteration. A failed lookup
+fails its iteration while the loop goes on, so the command exits 0 and the
+failure shows as a failed iteration and as `error.kind=mismatch` or
+`error.kind=no_answer`.
+
 **On interrupt.** SIGINT/SIGTERM stops the loop, tears the current iteration
 down on a context that survives the signal, flushes the metrics exporter, and
 exits. A second signal aborts hard.
@@ -1028,7 +1118,7 @@ Re-queries the current state of a run's resources from the API.
 ## `report`
 
 Renders metrics from a run record. Never touches the API. The same command
-builder backs all eleven namespaces, so `dizzy cinder report` and
+builder backs all twelve namespaces, so `dizzy cinder report` and
 `dizzy neutron report` are the same code.
 
 | Flag | Default | Description |
@@ -1245,6 +1335,17 @@ Discovery differs per service, and so does what `--run-id` alone can reach:
   listing fails, the command deletes the members of the run's aggregate instead,
   leaves the traits and classes, and exits non-zero with the listing error. A
   run id that is not 8 lowercase hex characters is refused before any listing.
+- **designate**: zones are found by their `dizzy-<runid>-` name prefix together
+  with the stamp `dizzy:run=<id> dizzy:type=zone` in their description. A zone
+  with the name and without the stamp stays, with a warning. Zones in the run
+  record's created list are deleted by ID, even when the stamp is gone. Deleting
+  a zone removes its recordsets, so the cleanup deletes none on its own and the
+  `deleted <n> resource(s)` count leaves them out. Each delete is waited on
+  until Designate answers 404 for the zone. That does not prove that the
+  nameservers dropped the zone, because Designate also removes a zone whose
+  delete failed on them. A bare `--run-id` reaches every zone of the run that
+  still has its stamp, whatever `zone_suffix` the run used. A run id that is not
+  8 lowercase hex characters is refused before any listing.
 - **c5c3**: orders are found by the `dizzy/run=<id>` label in one Kubernetes
   namespace, with the run record's created list as a fallback, and deleted
   kind by kind in the order the operator's holds require. A bare `--run-id`

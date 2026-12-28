@@ -38,6 +38,11 @@ everything downstream. Adding one network changes the RNG's position for every
 draw after it. That is expected and harmless — determinism means *the same inputs
 give the same output*, not that similar inputs give similar outputs.
 
+A draw that comes last shifts nothing. The Designate generator draws which
+recordsets are looked up on the nameservers after everything else, and only when
+`lookup_ratio` is above 0. Switching the lookup on changes no zone, record or
+update in the plan, so runs with and without it stay comparable.
+
 The bytes a run writes are derived the same way. A Glance image upload and a
 Barbican secret store take their payload from `internal/payload`, which seeds it
 from the plan seed and the resource's logical name: the plan seed XOR the
