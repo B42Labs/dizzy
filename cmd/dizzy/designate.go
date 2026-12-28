@@ -15,8 +15,8 @@ import (
 )
 
 // newDesignateCmd builds the "designate" command namespace and attaches its
-// subcommands: generate, apply, status, report, and cleanup. report is the same
-// service-agnostic builder the other namespaces use.
+// subcommands: generate, apply, chaos, status, report, and cleanup. report is the
+// same service-agnostic builder the other namespaces use.
 func newDesignateCmd(opts *globalOptions) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "designate",
@@ -26,6 +26,7 @@ func newDesignateCmd(opts *globalOptions) *cobra.Command {
 	cmd.AddCommand(
 		newDesignateGenerateCmd(opts),
 		newDesignateApplyCmd(opts),
+		newDesignateChaosCmd(opts),
 		newDesignateStatusCmd(opts),
 		newReportCmd(opts),
 		newDesignateCleanupCmd(opts),

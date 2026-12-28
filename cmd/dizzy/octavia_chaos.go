@@ -24,9 +24,10 @@ import (
 )
 
 // defaultChaosUpdateRatio is the built-in per-step probability of toggling the
-// admin state of a live listener or member, used when neither the scenario
-// chaos block nor the --update-ratio flag supplies one. The temporal defaults it
-// joins live in chaos.go, shared with the other chaos commands.
+// admin state of a live Octavia listener or member, or of updating a live
+// Designate recordset, used when neither the scenario chaos block nor the
+// --update-ratio flag supplies one. The temporal defaults it joins live in
+// chaos.go, shared with the other chaos commands.
 const defaultChaosUpdateRatio = 0.3
 
 // newOctaviaChaosCmd builds "octavia chaos": a random churn/soak run that, for
