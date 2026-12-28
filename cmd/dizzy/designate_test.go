@@ -404,6 +404,7 @@ func TestDesignateCommandFlags(t *testing.T) {
 		"apply":    {"dry-run", "keep-on-abort", "nameserver", "scenario", "set"},
 		"chaos": {"bucket-width", "churn-ratio", "duration", "max-interval", "max-parallel", "min-interval", "nameserver",
 			"no-cleanup", "scenario", "set", "target-fill", "update-ratio"},
+		"monitor": {"error-wait", "interval", "iterations", "keep-run-records", "nameserver", "scenario", "set"},
 		"status":  {"run"},
 		"report":  {"allow-mismatch", "compare", "format", "run"}, // the shared builder's
 		"cleanup": {"run", "run-id"},
@@ -443,6 +444,7 @@ func TestDesignateCommandFlags(t *testing.T) {
 		{[]string{"generate"}, `required flag(s) "scenario" not set`},
 		{[]string{"apply"}, `required flag(s) "scenario" not set`},
 		{[]string{"chaos"}, `required flag(s) "scenario" not set`},
+		{[]string{"monitor"}, `required flag(s) "scenario" not set`},
 		{[]string{"status"}, `required flag(s) "run" not set`},
 		{[]string{"report"}, `required flag(s) "run" not set`},
 		{[]string{"cleanup"}, "exactly one of --run or --run-id is required"},
@@ -454,9 +456,11 @@ func TestDesignateCommandFlags(t *testing.T) {
 		{[]string{"generate", "--scenario", sample, "--set", "resources.zones=0"}, "recordsets"},
 		{[]string{"chaos", "--scenario", sample}, "duration"},
 		{[]string{"chaos", "--scenario", sample, "--duration", "1m", "--update-ratio", "2"}, "resize-ratio"},
+		{[]string{"monitor", "--scenario", sample, "--interval", "-1s"}, "--interval must not be negative"},
 		// With every flag in order, the cloud is what is missing.
 		{[]string{"apply", "--scenario", sample}, "creating dns client"},
 		{[]string{"chaos", "--scenario", sample, "--duration", "1m"}, "creating dns client"},
+		{[]string{"monitor", "--scenario", sample, "--iterations", "1"}, "creating dns client"},
 		{[]string{"cleanup", "--run-id", "a1b2c3d4"}, "creating dns client"},
 	} {
 		t.Run(strings.Join(tc.args, " "), func(t *testing.T) {
@@ -677,7 +681,7 @@ func TestDesignateRejectsBadNameserver(t *testing.T) {
 	f := newFakeDesignateCloud(t)
 	t.Chdir(t.TempDir())
 	scenario := writeScenario(t, sampleDesignateScenarioYAML)
-	for _, args := range [][]string{{"apply"}, {"apply", "--dry-run"}, {"chaos", "--duration", "1m"}} {
+	for _, args := range [][]string{{"apply"}, {"apply", "--dry-run"}, {"chaos", "--duration", "1m"}, {"monitor", "--iterations", "1"}} {
 		for value, want := range map[string]string{
 			":53": "empty host", "ns1.example.com:0": "is not a number from 1 to 65535",
 			"ns1.example.com:65536": "is not a number from 1 to 65535", "ns1.example.com:x": "is not a number from 1 to 65535",
@@ -1057,7 +1061,7 @@ func TestDesignateRejectsForeignRecord(t *testing.T) {
 // operations are exported with their kind and under service=designate.
 func TestDesignateExport(t *testing.T) {
 	for name, build := range map[string]func(*globalOptions) *cobra.Command{
-		"apply": newDesignateApplyCmd, "chaos": newDesignateChaosCmd,
+		"apply": newDesignateApplyCmd, "chaos": newDesignateChaosCmd, "monitor": newDesignateMonitorCmd,
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := newFakeDesignateCloud(t)

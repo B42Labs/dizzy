@@ -159,7 +159,7 @@ func TestMonitorFailsOnBusyListenAddress(t *testing.T) {
 
 // TestTelemetrySetupHasOneCaller keeps every command on setupTelemetry, so
 // --otel and --listen-address reach all of them: telemetry.Setup is called
-// only from telemetry.go, and the 34 commands that record metrics call the
+// only from telemetry.go, and the 35 commands that record metrics call the
 // helper.
 func TestTelemetrySetupHasOneCaller(t *testing.T) {
 	files, err := filepath.Glob("*.go")
@@ -180,7 +180,7 @@ func TestTelemetrySetupHasOneCaller(t *testing.T) {
 		}
 		helperCalls += strings.Count(string(src), "setupTelemetry(")
 	}
-	if helperCalls != 34 {
-		t.Errorf("setupTelemetry calls outside telemetry.go = %d, want 34", helperCalls)
+	if helperCalls != 35 {
+		t.Errorf("setupTelemetry calls outside telemetry.go = %d, want 35", helperCalls)
 	}
 }
