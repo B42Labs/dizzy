@@ -95,9 +95,9 @@ func newRootCmd() *cobra.Command {
 		Long: "dizzy builds large, randomized but reproducible Neutron\n" +
 			"topologies, Cinder volume workloads, Keystone identity workloads,\n" +
 			"Nova server fleets, Glance image lifecycles, Barbican secret\n" +
-			"lifecycles, Octavia load balancer lifecycles, and Placement resource\n" +
-			"provider trees, records how long every operation takes, and tracks\n" +
-			"the states the resources reach.\n\n" +
+			"lifecycles, Octavia load balancer lifecycles, Placement resource\n" +
+			"provider trees, and Designate DNS zones, records how long every\n" +
+			"operation takes, and tracks the states the resources reach.\n\n" +
 			"dizzy mix runs several workload personas side by side in one churn run.\n\n" +
 			"dizzy c5c3 orders Keystone resources from Cobalt Core's c5c3-operator\n" +
 			"through the Kubernetes API and checks in Keystone what the operator\n" +
