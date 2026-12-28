@@ -23,6 +23,7 @@ $ dizzy glance chaos --scenario scenarios/glance/small.yaml      # 5m
 $ dizzy barbican chaos --scenario scenarios/barbican/small.yaml  # 5m
 $ dizzy octavia chaos --scenario scenarios/octavia/small.yaml    # 5m
 $ dizzy placement chaos --scenario scenarios/placement/small.yaml  # 5m
+$ dizzy designate chaos --scenario scenarios/designate/small.yaml  # 5m
 $ dizzy mix chaos --scenario scenarios/mix/small.yaml            # 5m
 ```
 
@@ -31,6 +32,15 @@ The topology is torn down at the end of the run, followed by a leak check.
 Run `octavia chaos` against an amphora provider with `--timeout 5m`: every load
 balancer the churn creates boots an amphora VM, which takes longer than the
 default `--timeout` of `1m`. See [`chaos`](../reference/cli.md#chaos).
+
+`designate chaos` fills its envelope slowly, because every create waits until
+Designate reports it `ACTIVE`. At 5 to 10 seconds per write, the `small`,
+`medium`, and `large` profiles are estimated to reach 70% of their envelope
+after about 1, 6, and 22 minutes; they run for 5, 30, and 60. `medium` needs a
+zone quota of 20 and `large` one of 50, while Designate's default is 10. The
+command checks the quota first, counts the zones already in the project, and
+creates nothing when the plan does not fit; see
+[Deal with the quota pre-check](raise-quotas.md).
 
 ## Set the duration
 
@@ -100,9 +110,9 @@ pool is the real ceiling.
 
 ## Add mutations
 
-Cinder, Keystone, Nova, Glance, Barbican, Octavia, Placement, and Horizon can
-mutate live resources instead of only creating and deleting them. Mutations do
-not change the population.
+Cinder, Keystone, Nova, Glance, Barbican, Octavia, Placement, Designate, and
+Horizon can mutate live resources instead of only creating and deleting them.
+Mutations do not change the population.
 
 ```console
 $ dizzy cinder chaos --scenario scenarios/cinder/medium.yaml \
@@ -120,6 +130,9 @@ $ dizzy octavia chaos --scenario scenarios/octavia/small.yaml \
 $ dizzy placement chaos --scenario scenarios/placement/small.yaml --os-cloud admin \
     --duration 30m --query-ratio 0.7 --lifecycle-ratio 0.5
 
+$ dizzy designate chaos --scenario scenarios/designate/small.yaml \
+    --duration 30m --update-ratio 0.5
+
 $ dizzy horizon chaos --scenario scenarios/horizon/small.yaml \
     --horizon-url https://horizon.example.com --duration 30m --browse-ratio 0.5
 ```
@@ -134,9 +147,11 @@ read-back and comparing it byte for byte with the payload stored, reading back
 the users of a live ACL, or finding a live consumer in its container's list.
 `--update-ratio` is the probability of setting a live listener or member to
 `admin_state_up=false` and back to `true`, waiting after each change until its
-load balancer is ACTIVE again. `--browse-ratio` is the probability that a
-live dashboard session browses: it loads its pages and switches project as
-its plan says. Set any of them to `0` to disable.
+load balancer is ACTIVE again. For `designate chaos`, `--update-ratio` is the
+probability of giving a live recordset the plan marks for an update its new
+records and TTL, and waiting until it is `ACTIVE` again. `--browse-ratio` is the
+probability that a live dashboard session browses: it loads its pages and
+switches project as its plan says. Set any of them to `0` to disable.
 
 `keystone chaos` churns application credentials and trusts under their
 assignment. Each is parented on the assignment node of the grant it carries,
@@ -156,9 +171,14 @@ count, e.g.
 `horizon chaos` fails the same way, after its teardown, when Horizon rejected a
 login or answered a step with something its status does not promise, e.g.
 `horizon checks failed (run <id>): 2 login(s) rejected, 0 response(s) mismatched`.
-No other `chaos` command fails on an operation error. These two do because a
-mismatch means the service returned wrong data, which is a correctness
-failure rather than a latency one.
+So does `designate chaos` when a nameserver has not answered a lookup with the
+planned data within `--timeout`, e.g.
+`nameserver lookups failed (run <id>): 2 mismatch, 1 no answer`. The bundled
+profiles look nothing up; `--set distribution.lookup_ratio=1` looks up every
+recordset (see [Monitor Designate](monitor-a-cloud.md#monitor-designate)).
+No other `chaos` command fails on an operation error. These three do because a
+failed check means the service returned wrong data or none, which is a
+correctness failure rather than a latency one.
 
 Each resource instance is mutated at most once per lifetime, and re-armed when it
 is deleted and recreated. The exception is the `mix` Legacy persona: its

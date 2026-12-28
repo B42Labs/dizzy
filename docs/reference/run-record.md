@@ -25,13 +25,13 @@ same way.
 | Field | Type | Notes |
 |---|---|---|
 | `runID` | string | The run id; also the tag/metadata/label/name-prefix value |
-| `service` | string | `neutron`, `cinder`, `keystone`, `nova`, `glance`, `barbican`, `octavia`, `placement`, `c5c3`, `horizon`, or `mix`. Omitted on older records |
+| `service` | string | `neutron`, `cinder`, `keystone`, `nova`, `glance`, `barbican`, `octavia`, `placement`, `designate`, `c5c3`, `horizon`, or `mix`. Omitted on older records |
 | `scenario` | string | Scenario name |
 | `seed` | int | The seed the plan was expanded from; `0` on a `c5c3` record, whose plan has no seed |
 | `startedAt` | timestamp | RFC 3339 |
 | `finishedAt` | timestamp | RFC 3339 |
 | `created` | array | Every created resource; see below |
-| `error` | string | Present only when the run failed. A `barbican chaos` record that saw a read-back mismatch carries it too, e.g. `read-back mismatch (run <id>): 2 read-back(s) returned data that differs from what was written` |
+| `error` | string | Present only when the run failed. A `barbican chaos` record that saw a read-back mismatch carries it too, e.g. `read-back mismatch (run <id>): 2 read-back(s) returned data that differs from what was written`, and so does a `designate chaos` record that saw a failed lookup, e.g. `nameserver lookups failed (run <id>): 2 mismatch, 1 no answer` |
 | `metrics` | object | Aggregate metrics; see below |
 | `volumeType` | string | Cinder only; the resolved volume type, for provenance |
 | `chaos` | object | Churn runs only; see below. Absent on a `mix` record, whose personas and lanes carry their own |
@@ -115,6 +115,18 @@ run. A member's `logical` is
 reference, so that name is how `status` finds the pool it observes the member
 through. `cleanup` deletes the recorded listeners, pools, members, and health
 monitors only through their load balancer's cascade delete, never one by one.
+
+On a `designate apply` record the list holds the zones and then the recordsets,
+zone by zone. A `name` is the full DNS name with its trailing dot, e.g.
+`dizzy-a1b2c3d4-zone-0001.dizzy.test.` for a zone and
+`rs-0001.dizzy-a1b2c3d4-zone-0001.dizzy.test.` for a recordset. A recordset's
+`logical` is `<zone>-rs-<nnnn>`, e.g. `zone-0001-rs-0001`. The record keeps no
+parent reference, so that name is how `status` finds the zone it reads the
+recordset below. A zone or recordset whose wait or lookup failed is listed too.
+On a `designate chaos` record the list holds the zones and recordsets still live
+at the end of the run. `cleanup` deletes the recorded zones by their `id`, even
+one whose stamp is gone. It never deletes a recordset from the list, since
+Designate removes the recordsets of a zone with it.
 
 On a `placement apply` record the list holds the resource classes, then the
 traits, then the resource providers in plan order, where a parent precedes its
@@ -210,6 +222,16 @@ attempts: one write that loses all five is five errors. A run can end without an
 `error` and still have some, since `apply` logs a write that lost every attempt
 and goes on.
 
+A `designate` record adds `propagation_error`, for a zone or recordset that
+reached ERROR, and two kinds for a failed lookup: `mismatch`, when a nameserver
+answered, but never with the planned records and TTL, and `no_answer`, when a
+nameserver never answered. A lookup with both counts as `mismatch`. A wait that
+missed its deadline adds no entry to `errors`. `apply` reports it in the
+record's `error`, `readiness` counts it as not `ok` unless it was the wait after
+a delete, and `chaos` counts it as `timeout` in the bucket's `errors`. In
+`byType` the lookups have an entry of their own, `recordset_lookup`, and the
+listings of the zones' nameservers have the entry `nameserver`.
+
 A `horizon` record adds `rejected`, for a login Horizon answered with the
 login form again, and `mismatch`, for an answer with the expected status that
 does not hold what the status promises: a login form without its CSRF token
@@ -246,7 +268,7 @@ Present only on a run record written by `chaos`.
 |---|---|---|
 | `creates` | int | Create operations issued |
 | `deletes` | int | Delete operations issued |
-| `mutates` | int | Cinder extends, Keystone token issues and authentications with an application credential or a trust, Nova server or Glance image lifecycle mutations, Barbican read-backs of a payload, an ACL or a consumer, Octavia admin-state toggles, or Placement inventory updates and allocation-candidate queries; omitted when zero |
+| `mutates` | int | Cinder extends, Keystone token issues and authentications with an application credential or a trust, Nova server or Glance image lifecycle mutations, Barbican read-backs of a payload, an ACL or a consumer, Octavia admin-state toggles, Designate recordset updates, or Placement inventory updates and allocation-candidate queries; omitted when zero. An update drawn for a recordset whose create failed is counted but not sent |
 | `cycles` | int | Completed create→delete cycles |
 | `popMin` | int | Minimum live population over the run |
 | `popMax` | int | Maximum live population |

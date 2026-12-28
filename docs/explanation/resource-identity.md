@@ -59,7 +59,7 @@ persona's other resources.
 `dizzy:run=<id>` and `dizzy:type=image` — as Glance image tags, set atomically at
 create via the create call rather than a follow-up tag request, and the image
 list API filters on a tag server-side. Discovery is therefore a single tag query,
-the cleanest of the ten: images are one kind with no dependency ordering, so a
+the cleanest of the eleven: images are one kind with no dependency ordering, so a
 bare `--run-id` reclaims everything the run created.
 
 **Barbican layers a name prefix with secret metadata.** Barbican has no tags
@@ -120,6 +120,24 @@ balancer whose delete Octavia refused with HTTP 400, because a child whose own
 delete failed is still attached, stays next to its successor of the same name
 until a later delete or the teardown removes it; a lookup that finds both
 adopts the first and logs the other.
+
+**Designate carries the stamp in the description.** Designate has neither tags
+nor metadata, and a zone's `attributes` steer its pool scheduler, so the
+identity is the name plus a stamp in the description, both sent with the create.
+A zone is named `dizzy-<runid>-zone-0001.<zone_suffix>` and described as
+`dizzy:run=<id> dizzy:type=zone`; a recordset gets the same two keys with
+`dizzy:type=recordset`. Discovery asks for the zones named `dizzy-<runid>-*` and
+keeps one only when its name and its stamp both name the run. When the token
+names a project, the zone must belong to it too, since the answer also holds
+zones other projects share with this one. A zone of this project that has the
+name but not the stamp stays, and dizzy logs
+`leaving a zone without dizzy's stamp` with its name and ID. A zone the run
+record lists is deleted by its ID even when its stamp is gone. Cleanup deletes
+zones alone and waits until each is gone. Designate removes a zone's recordsets
+with it, so cleanup passes over the recordsets in the record and its
+`deleted <n> resource(s)` count leaves them out. A create whose answer was lost
+is adopted by name and stamp (see
+[The churn engine](churn-engine.md#a-lost-create-answer-is-adopted)).
 
 **Placement lets dizzy choose the UUIDs, so the UUID is the proof.** Placement
 has no tags, no metadata and no projects. A resource provider is a row global to
@@ -186,13 +204,16 @@ in the answer. A user's role assignments go with the user. The sessions
 themselves carry no identifier at all; see
 [Where the stamp doesn't reach](#where-the-stamp-doesnt-reach).
 
-The eight OpenStack services converge on the same deterministic naming: a
+The nine OpenStack services converge on the same deterministic naming: a
 resource with logical name `net-0001` in run `a1b2c3d4` is called
 `dizzy-a1b2c3d4-net-0001` on the cloud. That is what makes it findable in
 Horizon, in `openstack network list`, and by prefix scan. Three kinds of
 Placement object are the exception: a resource class and a trait may hold only
 `A-Z`, `0-9` and `_` and are called `CUSTOM_DIZZY_A1B2C3D4_RC_0001` and
-`CUSTOM_DIZZY_A1B2C3D4_TR_0001`, and a consumer has a UUID but no name.
+`CUSTOM_DIZZY_A1B2C3D4_TR_0001`, and a consumer has a UUID but no name. In
+Designate the zone suffix follows the name, as in
+`dizzy-a1b2c3d4-zone-0001.dizzy.test.`, and a recordset's name puts its label in
+front of its zone's, as in `rs-0001.dizzy-a1b2c3d4-zone-0001.dizzy.test.`.
 
 A c5c3 order is named `dizzyorder-<runid>-<logical>` instead, e.g.
 `dizzyorder-a1b2c3d4-user`. The operator names the Keystone user after its
@@ -303,9 +324,10 @@ The practical consequence is a real asymmetry in the `cleanup` command:
 - `cleanup --run <path>` uses the record, and reaches everything the record
   lists.
 - `cleanup --run-id <id>` has no record. It reclaims everything discoverable by
-  tag, metadata, prefix, or a Barbican secret's creator — which is most things —
-  but it cannot remove address scopes, role assignments, or, run as another
-  user, a stored Barbican secret whose stamp failed.
+  tag, metadata, prefix, a stamp in the description, or a Barbican secret's
+  creator — which is most things — but it cannot remove address scopes, role
+  assignments, a Designate zone that lost its stamp, or, run as another user, a
+  stored Barbican secret whose stamp failed.
 
 This is why `--run-id` exists at all: it is the recovery path for a run whose
 record was lost, and it is honest about being incomplete.
@@ -394,12 +416,13 @@ That makes the sweep self-healing and makes concurrent runs unsafe:
 > **Do not run `monitor` alongside another `dizzy` process in the same project.**
 > The sweep would tear the other run's resources down mid-flight.
 
-Neutron, Cinder, Nova, Glance, Barbican, and Octavia sweep unconditionally — all
-six are project-scoped. Keystone does not: because an admin token lists **cloud-wide** rather than
-within one project, a Keystone sweep would
-reach across the entire cloud, deleting a concurrent run's in-flight users, roles,
-and whole domains. It is therefore opt-in via `--reclaim-orphans`, off by
-default, and safe only when no other `dizzy` process targets that cloud at all.
+Neutron, Cinder, Nova, Glance, Barbican, Octavia, and Designate sweep
+unconditionally — all seven are project-scoped. Keystone does not: because an
+admin token lists **cloud-wide** rather than within one project, a Keystone
+sweep would reach across the entire cloud, deleting a concurrent run's in-flight
+users, roles, and whole domains. It is therefore opt-in via `--reclaim-orphans`,
+off by default, and safe only when no other `dizzy` process targets that cloud
+at all.
 
 Left off, a Keystone monitor still cleans up after each of its own iterations. It
 just does not adopt orphans it did not create. It does re-run the cleanup of its
@@ -453,6 +476,15 @@ iteration. An amphora provider needs `--timeout 5m`, because an amphora build
 outlasts the default of 60s that bounds both the wait for a new load balancer
 and the sweep's wait until a deleted one is gone.
 
+Designate's sweep asks for the zones named `dizzy-*` and deletes those of the
+token's project whose stamp has `dizzy:type=zone`, whatever run created them. It
+checks the project of each zone, since the answer also holds zones other
+projects share with this one, and `designate monitor` refuses to start when the
+auth result names no project. At startup the monitor compares the plan with the
+quota limits alone. If it counted the zones in the project there, the zones of a
+killed run could keep a restarted monitor from ever sweeping them. Each
+iteration sweeps first and then counts the zones that are still there.
+
 c5c3 sweeps unconditionally too, scoped to one Kubernetes namespace instead
 of a project. Its sweep lists the orders by the `dizzy/type` label, so it
 takes every dizzy order in the namespace whatever its run, and runs the same
@@ -474,7 +506,9 @@ exception: discovery takes two kinds of secret without a stamp. One is the
 secret that carries the name prefix, no metadata at all, and the user of
 dizzy's token as its `creator_id`. Barbican sets that field from the token
 that created the secret, so only a secret the same user created under a
-`dizzy-` name matches it. A Placement cleanup deletes a provider only when its
+`dizzy-` name matches it. A Designate cleanup finds a zone only by its name and
+its stamp together, and deletes one without the stamp only when the run record
+lists its ID. A Placement cleanup deletes a provider only when its
 UUID is the derived one, whatever its name says, and an allocation only when its
 consumer has the derived UUID or the type `DIZZY`, so a claim Nova made on a
 dizzy provider survives, and the cleanup fails on that provider rather than

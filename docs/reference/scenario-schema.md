@@ -14,6 +14,7 @@ seed: <int>          # deterministic; same seed => same plan
 image / flavor / resize_flavor   # nova only; referenced by name, never created
 role / pages         # horizon only; see Horizon below
 provider: <string>   # octavia only; empty selects the cloud's default
+zone_suffix: <string>   # designate only; the name every zone is created below
 resources:  { … }    # fixed counts
 distribution: { … }  # ranges and ratios drawn per resource
 topology:   { … }    # neutron only
@@ -1069,6 +1070,102 @@ prints them:
 | `medium` | 3 | 8 | 50 (3) | 95 | 35 | 50 | 60 (134) | 30m |
 | `large` | 4 | 16 | 200 (3) | 408 | 135 | 200 | 300 (584) | 1h |
 
+## Designate
+
+```yaml
+name: small
+seed: 42
+zone_suffix: dizzy.test.        # a zone is named dizzy-<runid>-zone-<nnnn>.<zone_suffix>
+
+resources:
+  zones:      5                 # primary zones; Designate's default quota is 10
+  recordsets: 25                # spread round-robin over the zones
+
+distribution:
+  records_per_recordset: { min: 1, max: 3 }       # drawn per recordset; a CNAME always has one
+  ttl:                   { min: 300, max: 3600 }  # seconds, drawn per recordset
+  update_ratio:          0.3                      # fraction of recordsets that get new records and a new TTL
+  lookup_ratio:          0                        # fraction of recordsets looked up on the nameservers; 0 = off
+
+chaos:                                 # `designate chaos --scenario scenarios/designate/small.yaml` runs as-is
+  duration: 5m                         # total runtime; the only hard stop besides Ctrl-C
+  interval: { min: 200ms, max: 3s }    # random delay drawn per churn tick
+  parallel: { max: 4 }                 # per-tick fan-out, drawn in [1, max]; capped by --concurrency
+  churn_ratio: 0.5                     # create bias at steady state (0..1)
+  target_fill: 0.8                     # fraction of the envelope kept populated (0..1)
+  update_ratio: 0.3                    # probability per step of updating a live recordset
+```
+
+dizzy creates every zone and recordset itself, so a run references no existing
+zone. The record data is synthetic: addresses come from the ranges reserved for
+documentation, and host names lie below `example.com.`. The profiles set
+`zone_suffix` to `dizzy.test.`, because the top-level domain `.test` is reserved
+and cannot collide with a real domain. The key has no default, so a scenario
+without it is refused.
+
+| Key | Type | Meaning |
+|---|---|---|
+| `seed` | int | Seed of every draw below; the global `--seed` flag overrides it |
+| `zone_suffix` | string | Name every zone is created below; required. It ends with a dot. Each label has 1 to 63 lower-case letters, digits, hyphens and underscores and neither starts nor ends with a hyphen. The longest name of the run has to stay within 254 characters |
+| `resources.zones` | int | Primary zones; at least 1 when `recordsets > 0` |
+| `resources.recordsets` | int | Recordsets across all zones, without the SOA and NS recordsets Designate adds to each zone |
+| `distribution.records_per_recordset` | range | Records per recordset, drawn again for its update; `min` at least 1 when `recordsets > 0`, `max` at most 100. A CNAME always has one |
+| `distribution.ttl` | range | TTL in seconds per recordset, drawn again for its update; `min` at least 1 when `recordsets > 0`, `max` at most 2147483647 |
+| `distribution.update_ratio` | ratio | Fraction of the recordsets that get an update, which gives them new records and a new TTL |
+| `distribution.lookup_ratio` | ratio | Fraction of the recordsets looked up on the nameservers after their create and again after their update; `0` switches the lookup off. Above 0 the host that runs dizzy has to reach port 53 of the zones' nameservers, or the servers `--nameserver` names instead of them |
+
+`--set` takes each range as its two ends, e.g.
+`--set distribution.ttl.min=600`.
+
+Two settings of a cloud can make Designate refuse the profiles' values:
+
+- With a TLD list, Designate creates zones only below the top-level domains on
+  it. When `test` is missing there, pass a suffix below one it lists, e.g.
+  `--set zone_suffix=dizzy.example.org.`. The same helps where another project
+  owns a parent zone of `dizzy.test.`.
+- With `min_ttl` set, Designate refuses a lower TTL. When `min_ttl` is above 300,
+  raise `distribution.ttl.min` to it.
+
+The plan deals zones and types in turn and draws the rest in a fixed order, so
+the same scenario and seed always build the same one:
+
+- Zones are `zone-<nnnn>`, counting from 1.
+- Recordsets go round-robin over the zones and take the types A, AAAA, CNAME,
+  TXT, MX and SRV in turn. They are named `<zone>-rs-<nnnn>`, counting each
+  zone's recordsets from 1, e.g. `zone-0001-rs-0001`. Below its zone a recordset
+  is called `rs-<nnnn>`, and an SRV recordset `_sip._tcp.rs-<nnnn>`.
+- An update replaces all records of a recordset with new ones. None of them
+  equals a record the recordset was created with. The TTL changes too, unless
+  `distribution.ttl` holds a single value.
+- The recordsets to look up are drawn last, so switching `lookup_ratio` on
+  changes nothing else in the plan.
+
+The two `update_ratio` keys do different jobs. `distribution.update_ratio` picks
+the recordsets that have an update, and both `apply` and `chaos` update only
+those. `apply` sends each update once. `chaos.update_ratio` is the probability
+per churn step that `designate chaos` sends the update of a live recordset, at
+most once per lifetime. It picks no recordsets of its own, so with
+`distribution.update_ratio: 0` a churn run updates nothing.
+
+Only `designate chaos` reads the `chaos:` block, and `generate` and `apply`
+ignore it; see [The `chaos:` block](#the-chaos-block) for its keys.
+
+### Profiles
+
+Expanded counts at each profile's shipped seed, as `designate apply --dry-run`
+prints them:
+
+| Profile | Zones | Recordsets | A | AAAA | CNAME | TXT | MX | SRV | Updates | Lookups | Chaos duration |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| `small` | 5 | 25 | 5 | 4 | 4 | 4 | 4 | 4 | 7 | 0 | 5m |
+| `medium` | 20 | 200 | 34 | 34 | 33 | 33 | 33 | 33 | 61 | 0 | 30m |
+| `large` | 50 | 1000 | 167 | 167 | 167 | 167 | 166 | 166 | 308 | 0 | 1h |
+
+Designate's default quota is 10 zones per project, so `medium` needs a zone
+quota of 20 and `large` one of 50, on top of the zones the project already has;
+see [Deal with the quota pre-check](../how-to/raise-quotas.md). All three stay
+within the other default quotas.
+
 ## Mix
 
 A mix scenario describes a combined run: the workload personas that run side by
@@ -1569,6 +1666,7 @@ chaos:                                # the block shipped by scenarios/neutron/m
 | `lifecycle_ratio` | ratio | glance | Probability per step of mutating a live image (deactivate/reactivate, visibility flip, member add/remove, or metadata churn) |
 | `retrieve_ratio` | ratio | barbican | Probability per step of one read-back: the payload of a live secret the plan marks for read-back, byte-compared; the users of a live ACL; or a live consumer in its container's list. `0` switches all three off |
 | `update_ratio` | ratio | octavia | Probability per step of setting a live listener or member to `admin_state_up=false` and back to `true` |
+| `update_ratio` | ratio | designate | Probability per step of giving a live recordset the records and TTL of its planned update. Omitted falls back to `0.3`; `0` switches the updates off |
 | `query_ratio` | ratio | placement | Probability per step of one allocation-candidate query, drawn before anything else. Omitted falls back to `0.5`; `0` switches the queries off |
 | `lifecycle_ratio` | ratio | placement | Probability, on a step that drew no query, of changing the inventory totals of a live provider. Omitted falls back to `0.3`; `0` switches the updates off. With `query_ratio: 0.5` and `lifecycle_ratio: 0.3`, an update is drawn on 15% of the steps; a draw that finds no provider left to update creates or deletes instead |
 | `browse_ratio` | ratio | horizon | Probability per step that a live session browses: loads its pages and switches project as its plan says, at most once per login. Omitted falls back to `0.3`; `0` switches browsing off |

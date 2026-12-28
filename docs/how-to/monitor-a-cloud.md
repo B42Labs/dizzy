@@ -7,7 +7,8 @@ buried in per-run JSON files.
 
 Available in every service namespace: `neutron monitor`, `cinder monitor`,
 `keystone monitor`, `nova monitor`, `glance monitor`, `barbican monitor`,
-`octavia monitor`, `placement monitor`, and `c5c3 monitor`.
+`octavia monitor`, `placement monitor`, `designate monitor`, and
+`c5c3 monitor`.
 
 > **One `dizzy` per project.** The pre-flight sweep reclaims any `dizzy`-tagged
 > resource it finds, so a concurrent `apply` or `chaos` in the same project would
@@ -207,6 +208,65 @@ router interface for example, fails every sweep at `--timeout` until you clean
 that run up with its own namespace's `cleanup --run-id <id>`; the id is the
 second field of the network's `dizzy-<id>-<logical>` name.
 
+## Monitor Designate
+
+Same cadence, fixed-seed, and shutdown semantics:
+
+```console
+$ dizzy designate monitor --scenario scenarios/designate/small.yaml --otel
+```
+
+Designate answers a write before any nameserver has changed, so a slow worker
+or nameserver shows in time-to-ready, not in API latency. Watch
+`dizzy.resource.time_to_ready` with `kind=zone` and `kind=recordset`: it is the
+time from a write until Designate reports the change `ACTIVE`, about 5 to 10
+seconds with Designate's default timers. A change it cannot bring to its
+nameservers ends in `ERROR` and counts as `error_kind="propagation_error"` on
+`dizzy.operation.errors`. Designate reports an unreachable nameserver that way
+only after 2.5 to 4.5 minutes, so pass `--timeout 5m` to see it. At the default
+`--timeout` of `1m` the iteration fails with a missed deadline instead, which
+shows as `outcome=timeout` on the time-to-ready and not on
+`dizzy.operation.errors`.
+
+`ACTIVE` does not prove that every nameserver of the zone answers with the new
+data. To measure that too, set `distribution.lookup_ratio`, the share of the
+recordsets dizzy looks up. The bundled profiles leave it at 0:
+
+```console
+$ dizzy designate monitor --scenario scenarios/designate/small.yaml --set distribution.lookup_ratio=0.5 --otel
+```
+
+Once a write to such a recordset is `ACTIVE`, dizzy asks every nameserver of the
+zone until all of them answer with the planned records and TTL, for at most
+`--timeout`. Watch `dizzy.operation.duration` with `kind=recordset` and
+`operation=lookup`: it is the time from `ACTIVE` to the last nameserver's
+matching answer. On `dizzy.operation.errors`, `error_kind="mismatch"` is a
+nameserver that answered, but not with the planned data, and
+`error_kind="no_answer"` one that never answered. A failed lookup fails its
+iteration and the loop goes on, so watch the failed iterations and these series.
+
+The host dizzy runs on needs to reach port 53 of the zone's nameservers. To ask
+other servers than the ones Designate lists for the zone, pass
+`--nameserver host[:port]`, once per server. Name authoritative servers, not a
+caching resolver: dizzy compares the TTL, and a cache counts it down. The OSISM
+testbed forwards Designate's API port and not port 53, so start a run with
+`lookup_ratio` above 0 inside the testbed.
+
+`designate monitor` needs a project-scoped credential and exits before its first
+iteration when the auth result names no project. At startup it compares the plan
+with the project's quota limits alone, so a restarted monitor can reclaim the
+zones a killed one left behind even when they fill the zone quota. The pre-check
+of every iteration runs after the sweep and also counts the zones already in the
+project. The `medium` profile needs a zone quota of 20 and `large` one of 50;
+Designate's default is 10. See
+[Deal with the quota pre-check](raise-quotas.md).
+
+The sweep is always on. It deletes every zone in the project whose name starts
+with `dizzy-` and whose description carries dizzy's stamp, whatever run created
+it, and the zone's recordsets go with it. Run only one dizzy process per
+project. A zone that has the name but not the stamp stays, and the monitor logs
+`leaving a zone without dizzy's stamp` with its name and ID.
+
 ## Monitor Placement
 
 Same cadence, fixed-seed, and shutdown semantics:
@@ -341,6 +401,7 @@ $ make devstack-osism-monitor
 $ make devstack-osism-monitor MONITOR_INTERVAL=5m MONITOR_ITERATIONS=1
 $ make devstack-osism-monitor DEVSTACK_OSISM_SERVICE=cinder
 $ make devstack-osism-monitor DEVSTACK_OSISM_SERVICE=barbican
+$ make devstack-osism-monitor DEVSTACK_OSISM_SERVICE=designate
 $ make devstack-osism-monitor DEVSTACK_OSISM_SERVICE=placement DEVSTACK_OSISM_OS_CLOUD=admin
 $ make devstack-osism-monitor DEVSTACK_OSISM_SCENARIO=scenarios/neutron/medium.yaml ARGS="--error-wait 2m"
 ```
