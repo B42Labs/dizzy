@@ -69,6 +69,9 @@ func (c *Client) WaitForZone(ctx context.Context, r resource.Resource) error {
 // zone; WaitForZoneGone waits for that. A 404 surfaces to the caller, which
 // treats an already-gone zone as success to keep cleanup idempotent.
 func (c *Client) DeleteZone(ctx context.Context, r resource.Resource) error {
+	c.mu.Lock()
+	delete(c.listed, r.ID)
+	c.mu.Unlock()
 	return c.timed(ctx, KindZone, "delete", func(ctx context.Context) error {
 		return zones.Delete(ctx, c.gc, r.ID).Err // DeleteResult has no ExtractErr
 	})

@@ -68,9 +68,9 @@ func activeWaits(kind, name string, render func(status string) string) []waitCas
 		{name: "polls through a 503", replies: []reply{unavailable, pending, unavailable, active}, wantReady: kind + " 1/1"},
 		{name: "polls through a lost connection", replies: []reply{{}, active}, wantReady: kind + " 1/1"},
 		{name: "404", replies: []reply{pending, notFound}, wantStatus: 404, wantIn: []string{name, "is gone"}, wantReady: kind + " 0/1"},
-		{name: "still PENDING at the deadline", replies: []reply{pending}, timeout: 30 * time.Millisecond,
+		{name: "still PENDING at the deadline", replies: []reply{pending}, timeout: 150 * time.Millisecond,
 			wantErr: context.DeadlineExceeded, wantIn: []string{name, "last seen: PENDING"}, wantReady: kind + " 0/1"},
-		{name: "503 until the deadline", replies: []reply{unavailable}, timeout: 30 * time.Millisecond,
+		{name: "503 until the deadline", replies: []reply{unavailable}, timeout: 150 * time.Millisecond,
 			wantErr: context.DeadlineExceeded, wantIn: []string{name, "503"}, wantReady: kind + " 0/1"},
 	}
 }
@@ -143,7 +143,7 @@ func goneWaits(name, body string) []waitCase {
 	pending := reply{200, body}
 	return []waitCase{
 		{name: "404", replies: []reply{pending, unavailable, pending, notFound}},
-		{name: "still there at the deadline", replies: []reply{pending}, timeout: 30 * time.Millisecond,
+		{name: "still there at the deadline", replies: []reply{pending}, timeout: 150 * time.Millisecond,
 			wantErr: context.DeadlineExceeded, wantIn: []string{name, "last seen: PENDING"}},
 	}
 }

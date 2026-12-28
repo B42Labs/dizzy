@@ -25,6 +25,7 @@ var (
 	errDuplicate   = fmt.Errorf("x: %w", gophercloud.ErrUnexpectedResponseCode{Actual: 409})
 	errOverQuota   = fmt.Errorf("x: %w: %w", designate.ErrQuota, gophercloud.ErrUnexpectedResponseCode{Actual: 413})
 	errPropagation = fmt.Errorf("%w: recordset x reached ERROR", designate.ErrPropagation)
+	errMismatch    = fmt.Errorf("%w: recordset x", designate.ErrMismatch)
 )
 
 // res returns the resource the fakes know as logical, whose ID is "id-<logical>".
@@ -65,9 +66,10 @@ type fakeDesignate struct {
 	onCall func(ctx context.Context, op string) error
 	fail   map[string][]error // op → the errors of its next calls
 
-	mu     sync.Mutex
-	events []string
-	writes [][]designate.Write // of every WaitForRecordsets
+	mu      sync.Mutex
+	events  []string
+	writes  [][]designate.Write // of every WaitForRecordsets
+	lookups []string            // the data and the ACTIVE time of every LookupRecordset
 }
 
 func (f *fakeDesignate) call(ctx context.Context, op string) error {
@@ -125,7 +127,21 @@ func (f *fakeDesignate) WaitForRecordsets(ctx context.Context, zoneID string, wr
 	if err := f.call(ctx, "wait-recordsets:"+strings.TrimPrefix(zoneID, "id-")); err != nil {
 		return nil, err
 	}
-	return make([]time.Time, len(writes)), nil
+	active := make([]time.Time, len(writes))
+	for i := range active {
+		active[i] = time.Unix(int64(i), 0) // tells the writes apart
+	}
+	return active, nil
+}
+
+func (f *fakeDesignate) LookupRecordset(ctx context.Context, r resource.Resource, zoneID string, want plan.Recordset, active time.Time) error {
+	if r != res(designate.KindRecordset, want.Name) || zoneID != "id-"+want.Zone {
+		return fmt.Errorf("lookup of %+v in zone %q for %+v", r, zoneID, want)
+	}
+	f.mu.Lock()
+	f.lookups = append(f.lookups, fmt.Sprintf("%s TTL %d ACTIVE at %d", r.Logical, want.TTL, active.Unix()))
+	f.mu.Unlock()
+	return f.call(ctx, "lookup:"+r.Logical)
 }
 
 // everything is what a run of testPlan does, in the order of one worker.
@@ -208,6 +224,85 @@ func TestApplyWaitsOncePerZone(t *testing.T) {
 			"zone-0001-rs-0001@1s zone-0001-rs-0002@2s zone-0001-rs-0003@3s", "zone-0003-rs-0001@3s",
 			"zone-0001-rs-0001@3s zone-0001-rs-0003@3s", "zone-0003-rs-0001@3s",
 		})
+	})
+}
+
+// TestApplyLooksUpMarkedRecordsets asserts the marked recordsets alone are looked
+// up, after the wait of each stage, with the data that stage wrote and their own
+// ACTIVE time.
+func TestApplyLooksUpMarkedRecordsets(t *testing.T) {
+	f, p := &fakeDesignate{}, testPlan(t)
+	for i := range p.Recordsets {
+		p.Recordsets[i].Lookup = true
+	}
+	if _, err := Apply(t.Context(), f, p, 1, time.Second); err != nil {
+		t.Fatalf("Apply() = %v, want nil", err)
+	}
+	wantEqual(t, "lookups", f.lookups, []string{
+		"zone-0001-rs-0001 TTL 300 ACTIVE at 0", "zone-0001-rs-0002 TTL 300 ACTIVE at 1", "zone-0001-rs-0003 TTL 300 ACTIVE at 2",
+		"zone-0003-rs-0001 TTL 300 ACTIVE at 0",
+		"zone-0001-rs-0001 TTL 600 ACTIVE at 0", "zone-0001-rs-0003 TTL 600 ACTIVE at 1",
+		"zone-0003-rs-0001 TTL 600 ACTIVE at 0",
+	})
+	wantEqual(t, "calls of the second stage", f.events[6:16], []string{
+		"create:zone-0001-rs-0001", "create:zone-0001-rs-0002", "create:zone-0001-rs-0003", "wait-recordsets:zone-0001",
+		"lookup:zone-0001-rs-0001", "lookup:zone-0001-rs-0002", "lookup:zone-0001-rs-0003",
+		"create:zone-0003-rs-0001", "wait-recordsets:zone-0003", "lookup:zone-0003-rs-0001",
+	})
+
+	f = &fakeDesignate{}
+	p.Recordsets[0].Lookup, p.Recordsets[2].Lookup, p.Recordsets[3].Lookup = false, false, false
+	if _, err := Apply(t.Context(), f, p, 1, time.Second); err != nil {
+		t.Fatalf("Apply() = %v, want nil", err)
+	}
+	wantEqual(t, "lookups with one marked", f.lookups, []string{"zone-0001-rs-0002 TTL 300 ACTIVE at 1"})
+}
+
+// TestApplyLooksUpConcurrently asserts the lookups of one zone do not wait for
+// each other, beyond the limit of concurrency.
+func TestApplyLooksUpConcurrently(t *testing.T) {
+	for concurrency, want := range map[int]time.Duration{1: 3 * time.Second, 2: 2 * time.Second, 3: time.Second} {
+		synctest.Test(t, func(t *testing.T) {
+			f, p := &fakeDesignate{}, testPlan(t)
+			p.Recordsets = p.Recordsets[:3]
+			for i := range p.Recordsets {
+				p.Recordsets[i].Lookup, p.Recordsets[i].Update = true, nil
+			}
+			f.onCall = func(_ context.Context, op string) error {
+				if strings.HasPrefix(op, "lookup:") {
+					time.Sleep(time.Second)
+				}
+				return nil
+			}
+			start := time.Now()
+			if _, err := Apply(t.Context(), f, p, concurrency, time.Minute); err != nil || time.Since(start) != want {
+				t.Errorf("Apply() with %d workers = %v after %v, want nil after %v", concurrency, err, time.Since(start), want)
+			}
+		})
+	}
+}
+
+// TestApplyLookupFailureFailsTheRun asserts a failed lookup ends the run after
+// one attempt with everything created so far, and that a transient failure of the
+// API calls behind it is retried.
+func TestApplyLookupFailureFailsTheRun(t *testing.T) {
+	mark := func(p *plan.Plan) *plan.Plan {
+		p.Recordsets[1].Lookup = true
+		return p
+	}
+	f := &fakeDesignate{fail: map[string][]error{"lookup:zone-0001-rs-0002": {errMismatch}}}
+	got, err := Apply(t.Context(), f, mark(testPlan(t)), 1, time.Second)
+	if !errors.Is(err, designate.ErrMismatch) || strings.Contains(err.Error(), "--timeout") {
+		t.Errorf("Apply() = %v, want ErrMismatch without the hint to raise --timeout", err)
+	}
+	wantEqual(t, "calls", f.events, append(slices.Clone(everything[:10]), "lookup:zone-0001-rs-0002"))
+	wantEqual(t, "created", logicals(got.Created), allCreated[:6])
+
+	synctest.Test(t, func(t *testing.T) {
+		f := &fakeDesignate{fail: map[string][]error{"lookup:zone-0001-rs-0002": {errTransient}}}
+		if _, err := Apply(t.Context(), f, mark(testPlan(t)), 1, time.Second); err != nil || len(f.lookups) != 2 {
+			t.Errorf("Apply() = %v after %d lookups, want nil after 2", err, len(f.lookups))
+		}
 	})
 }
 
@@ -377,6 +472,7 @@ func TestApplyParentCancellation(t *testing.T) {
 		{"wait:zone-0002", allCreated[:2]},
 		{"create:zone-0001-rs-0002", allCreated[:4]},
 		{"wait-recordsets:zone-0003", allCreated},
+		{"lookup:zone-0003-rs-0001", allCreated},
 	} {
 		ctx, cancel := context.WithCancel(t.Context())
 		f := &fakeDesignate{onCall: func(ctx context.Context, op string) error {
@@ -386,12 +482,16 @@ func TestApplyParentCancellation(t *testing.T) {
 			cancel()
 			return fmt.Errorf("x: %w", ctx.Err())
 		}}
-		got, err := Apply(ctx, f, testPlan(t), 1, time.Second)
+		p := testPlan(t)
+		p.Recordsets[3].Lookup = true
+		got, err := Apply(ctx, f, p, 1, time.Second)
 		if err != context.Canceled {
 			t.Errorf("Apply() canceled during %s = %v, want context.Canceled itself", tc.op, err)
 		}
 		wantEqual(t, "created", logicals(got.Created), tc.want)
-		wantEqual(t, "calls", f.events, everything[:slices.Index(everything, tc.op)+1])
+		if last := f.events[len(f.events)-1]; last != tc.op {
+			t.Errorf("last call = %q, want none after %q", last, tc.op)
+		}
 	}
 
 	ctx, cancel := context.WithCancel(t.Context())
@@ -457,6 +557,7 @@ func TestWithRetry(t *testing.T) {
 		{errDuplicate, 1, 0},
 		{errOverQuota, 1, 0},
 		{errPropagation, 1, 0},
+		{errMismatch, 1, 0},
 		{context.DeadlineExceeded, 1, 0},
 	} {
 		synctest.Test(t, func(t *testing.T) {

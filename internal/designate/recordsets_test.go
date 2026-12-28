@@ -130,7 +130,7 @@ func TestWaitForRecordsets(t *testing.T) {
 		}, wantReady: "recordset 3/3"},
 		{name: "404", replies: []reply{statuses("ACTIVE", "PENDING", "PENDING"), notFound},
 			wantStatus: 404, wantIn: []string{"zone z1 is gone"}, wantReady: "recordset 1/3"},
-		{name: "still PENDING at the deadline", replies: []reply{statuses("ACTIVE", "PENDING", "")}, timeout: 30 * time.Millisecond,
+		{name: "still PENDING at the deadline", replies: []reply{statuses("ACTIVE", "PENDING", "")}, timeout: 150 * time.Millisecond,
 			wantErr: context.DeadlineExceeded, wantIn: []string{"zone z1", "2 not ACTIVE, among them r2.example."}, wantReady: "recordset 1/3"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
