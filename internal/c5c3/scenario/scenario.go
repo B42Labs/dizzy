@@ -9,7 +9,7 @@
 // orders and two refusals, and only the scenario's values fill them, so the
 // same scenario always yields a byte-identical plan. c5c3 gets its own
 // scenario schema rather than sharing another service's, so that
-// yaml.UnmarshalStrict fails loudly on a key borrowed from another service,
+// strictyaml.Unmarshal fails loudly on a key borrowed from another service,
 // seed among them.
 package scenario
 
@@ -22,9 +22,8 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"gopkg.in/yaml.v2"
-
 	"github.com/B42Labs/dizzy/internal/c5c3/plan"
+	"github.com/B42Labs/dizzy/internal/strictyaml"
 )
 
 // Scenario is the description of one c5c3 run. It is parsed from YAML,
@@ -104,8 +103,7 @@ func (c Checks) secretRepair() bool {
 }
 
 // Duration is a time.Duration that decodes from a Go duration string (e.g.
-// "15m", "10s") under strict YAML, since yaml.v2 has no native duration
-// decoding.
+// "15m", "10s") under strict YAML.
 type Duration time.Duration
 
 // UnmarshalYAML decodes a Go duration string into a Duration.
@@ -133,12 +131,9 @@ const (
 )
 
 // defaults returns the scenario Parse decodes a file into, holding the
-// default of every key that has one. yaml.v2 decodes a block into the struct
-// already in place and sets only the keys the block names, so a block that
-// names some of its keys keeps the defaults of the others, and a key written
-// explicitly, 0s included, replaces its default. A block header without
-// children is the exception Parse handles: yaml.v2 decodes it as null, which
-// zeroes the struct.
+// default of every key that has one. strictyaml sets only the keys the file
+// gives a value, so a block that names some of its keys keeps the defaults of
+// the others, and a key written explicitly, 0s included, replaces its default.
 func defaults() Scenario {
 	return Scenario{
 		RefusedRole: defaultRefusedRole,
@@ -153,35 +148,14 @@ func defaults() Scenario {
 // Parse decodes a scenario from YAML, starting from the defaults. Unknown
 // keys are rejected so that a typo in a scenario file fails loudly instead of
 // being silently ignored; seed is one of them, since a c5c3 plan draws
-// nothing. A block header written without children, such as "rotation:"
-// with every key commented out, names none of its keys and keeps their
-// defaults, as an absent block does. It does no semantic validation; call
-// Validate for that.
+// nothing. A key written without a value keeps its default, as an absent one
+// does, and so does a block header without children, such as "rotation:" with
+// every key commented out. It does no semantic validation; call Validate for
+// that.
 func Parse(data []byte) (Scenario, error) {
-	d := defaults()
-	s := d
-	if err := yaml.UnmarshalStrict(data, &s); err != nil {
+	s := defaults()
+	if err := strictyaml.Unmarshal(data, &s); err != nil {
 		return Scenario{}, fmt.Errorf("parsing scenario: %w", err)
-	}
-
-	// yaml.v2 decodes a block header without children as null and null into
-	// a struct as its zero value, so the strict decode above cannot tell such
-	// a block from one whose keys are all written as zero. A second decode
-	// into untyped fields can: a header without children, like an absent
-	// block, leaves its field nil, and a block with keys, or {}, does not.
-	// checks needs no such step, since its zero value is its default.
-	var blocks struct {
-		Rotation interface{} `yaml:"rotation"`
-		Timeouts interface{} `yaml:"timeouts"`
-	}
-	if err := yaml.Unmarshal(data, &blocks); err != nil {
-		return Scenario{}, fmt.Errorf("parsing scenario: %w", err)
-	}
-	if blocks.Rotation == nil {
-		s.Rotation = d.Rotation
-	}
-	if blocks.Timeouts == nil {
-		s.Timeouts = d.Timeouts
 	}
 	return s, nil
 }

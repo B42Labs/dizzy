@@ -15,7 +15,7 @@ import (
 	gcconfig "github.com/gophercloud/gophercloud/v2/openstack/config"
 	"github.com/gophercloud/gophercloud/v2/openstack/config/clouds"
 	"github.com/gophercloud/gophercloud/v2/openstack/identity/v3/tokens"
-	"gopkg.in/yaml.v2"
+	"gopkg.in/yaml.v3"
 
 	"github.com/B42Labs/dizzy/internal/resource"
 )
@@ -282,9 +282,12 @@ func (l loginRequest) secretValues() []string {
 // document implies, and re-authentication is off, so one login is one token
 // request.
 //
-// A document gophercloud cannot decode wraps ErrMismatch without the
-// decoder's text, which can quote a value of the document; any other parse
-// failure, such as an unreadable CA file, is returned wrapped.
+// A document that does not decode wraps ErrMismatch without the decoder's
+// text, which can quote a value of the document; any other parse failure, such
+// as an unreadable CA file, is returned wrapped. gophercloud v2.16.0 decodes
+// with yaml.v2, not yaml.v3 as the check here does. The few documents only
+// yaml.v2 rejects, such as one with verify: "yes", fail in clouds.Parse, whose
+// text then quotes no more than that word.
 func (c *Client) prepareLogin(cred Credential, scope *gophercloud.AuthScope) (loginRequest, error) {
 	var doc clouds.Clouds
 	if err := yaml.Unmarshal(cred.CloudsYAML, &doc); err != nil {

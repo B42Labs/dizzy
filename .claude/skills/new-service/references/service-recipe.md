@@ -56,7 +56,7 @@ anything the new service *adds* as "this issue adds", not as already present.
    `NewImageClient`. Name the microversion if the operations need one.
 
 3. **Scenario schema** — `internal/<service>/scenario`: its **own** struct,
-   `Validate`, and `--set` keys, parsed with `yaml.UnmarshalStrict` so a typo in
+   `Validate`, and `--set` keys, parsed with `strictyaml.Unmarshal` so a typo in
    any service's file still fails loudly. Fixed counts under `resources`, ranges
    and ratios under `distribution`, deterministic via `seed`, plus a `chaos:`
    block so `chaos` runs a profile with no extra flags.

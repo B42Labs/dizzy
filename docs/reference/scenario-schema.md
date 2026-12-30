@@ -1513,6 +1513,8 @@ checks:
 | `timeouts.gone` | duration | `15m` | Bound of each wait for a deleted order to disappear. The wait for the superseded application credential to go lasts up to `rotation.grace_period` plus this bound |
 | `checks.secret_repair` | bool | `true` | Edit and delete each delivered Secret and wait until the operator restores it. Absent means `true`; `false` turns the check off for a deployment that grants only `get` on Secrets |
 
+A key with a default takes it when it is left out or written without a value.
+
 Validation rejects each of these with an error that names the key:
 
 - an empty `name`, `namespace`, `control_plane.name`, `role`,

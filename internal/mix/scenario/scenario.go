@@ -5,7 +5,7 @@
 // envelope among the personas and building each persona's compute scenario;
 // it also expands the scenario of every enabled lane, which
 // LoadLanes reads. The same scenario and seed always yield a byte-identical
-// plan. Mix gets its own schema so yaml.UnmarshalStrict
+// plan. Mix gets its own schema so strictyaml.Unmarshal
 // keeps failing loudly on a typo, and reuses the Nova package's range,
 // interval, parallel and duration types.
 package scenario
@@ -18,10 +18,9 @@ import (
 	"strings"
 	"time"
 
-	"gopkg.in/yaml.v2"
-
 	mixplan "github.com/B42Labs/dizzy/internal/mix/plan"
 	novascenario "github.com/B42Labs/dizzy/internal/nova/scenario"
+	"github.com/B42Labs/dizzy/internal/strictyaml"
 )
 
 // Scenario is the parametrized description of a combined run. Image and Flavor
@@ -206,7 +205,7 @@ const maxServers = 1_000_000
 // semantic validation; call Validate for that.
 func Parse(data []byte) (Scenario, error) {
 	var s Scenario
-	if err := yaml.UnmarshalStrict(data, &s); err != nil {
+	if err := strictyaml.Unmarshal(data, &s); err != nil {
 		return Scenario{}, fmt.Errorf("parsing scenario: %w", err)
 	}
 	return s, nil
