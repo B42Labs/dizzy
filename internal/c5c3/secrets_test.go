@@ -127,6 +127,8 @@ func TestReadCredentialMismatch(t *testing.T) {
 		{"no entry", user, secretObject(userSecretName, "1", map[string]string{keyCloudsYAML: "clouds: {}\n", keyPassword: testPassword})},
 		{"no clouds key", user, secretObject(userSecretName, "1", map[string]string{keyCloudsYAML: "profiles: {}\n", keyPassword: testPassword})},
 		{"not a clouds.yaml document", user, secretObject(userSecretName, "1", map[string]string{keyCloudsYAML: testPassword, keyPassword: testPassword})},
+		{"clouds.yaml with a key given twice", user, secretObject(userSecretName, "1", map[string]string{
+			keyCloudsYAML: userDocument(testPassword) + userDocument(testPassword), keyPassword: testPassword})},
 		{"no password key", user, secretObject(userSecretName, "1", map[string]string{keyCloudsYAML: userDocument(testPassword)})},
 		{"empty password", user, secretObject(userSecretName, "1", map[string]string{keyCloudsYAML: userDocument(testPassword), keyPassword: ""})},
 		{"password not base64", user, notBase64},

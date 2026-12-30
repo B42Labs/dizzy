@@ -124,9 +124,9 @@ func TestParseRejectsMalformedDuration(t *testing.T) {
 // refused-role refusal asks for dizzy-refused, with a 2m grace period, 15m
 // for both timeouts and the Secret repair check on. It also confirms the
 // defaults never hide a value written explicitly: a block keeps the defaults
-// of the keys it omits, a block header without children keeps all of them,
-// an explicit 0s stays 0s and fails Validate, and an explicit false turns the
-// repair check off.
+// of the keys it omits, a block header without children keeps all of them, a
+// key without a value keeps its default, an explicit 0s stays 0s and fails
+// Validate, and an explicit false turns the repair check off.
 func TestParseDefaults(t *testing.T) {
 	t.Run("absent keys", func(t *testing.T) {
 		s, err := Parse([]byte(minimalYAML))
@@ -174,10 +174,10 @@ func TestParseDefaults(t *testing.T) {
 		}
 	})
 
-	// yaml.v2 decodes a block header without children as null, and null
-	// into a struct as its zero value. Such a block names none of its keys,
-	// so its plan must be the plan of a file that leaves the block out.
-	t.Run("a block without children keeps its defaults", func(t *testing.T) {
+	// A block header without children names none of its keys, and a key
+	// without a value sets nothing, so the plan must be the plan of a file
+	// that leaves both out.
+	t.Run("a block or key without a value keeps its defaults", func(t *testing.T) {
 		absent, err := Parse([]byte(minimalYAML))
 		if err != nil {
 			t.Fatalf("Parse() = %v, want nil", err)
@@ -193,6 +193,10 @@ func TestParseDefaults(t *testing.T) {
 			"timeouts: {}\n",
 			"checks:\n",
 			"checks:\n  # secret_repair: true\n",
+			"refused_role:\n",
+			"rotation:\n  grace_period:\n",
+			"timeouts:\n  ready:\n  gone: ~\n",
+			"checks:\n  secret_repair:\n",
 		} {
 			t.Run(block, func(t *testing.T) {
 				s, err := Parse([]byte(minimalYAML + block))

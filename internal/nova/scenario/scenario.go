@@ -4,7 +4,7 @@
 // fully-enumerated plan. The same scenario and seed always yield a
 // byte-identical plan. Nova gets its own scenario schema rather than sharing the
 // Neutron or Cinder one: the services share no resources, and separate schemas
-// keep yaml.UnmarshalStrict failing loudly on a typo in any of them.
+// keep strictyaml.Unmarshal failing loudly on a typo in any of them.
 package scenario
 
 import (
@@ -13,7 +13,7 @@ import (
 	"strings"
 	"time"
 
-	"gopkg.in/yaml.v2"
+	"github.com/B42Labs/dizzy/internal/strictyaml"
 )
 
 // Scenario is the parametrized description of a desired Nova workload. It is
@@ -73,8 +73,7 @@ type Parallel struct {
 }
 
 // Duration is a time.Duration that decodes from a Go duration string (e.g.
-// "30m", "200ms") under strict YAML, since yaml.v2 has no native duration
-// decoding.
+// "30m", "200ms") under strict YAML.
 type Duration time.Duration
 
 // UnmarshalYAML decodes a Go duration string into a Duration.
@@ -143,7 +142,7 @@ type Range struct {
 // semantic validation; call Validate for that.
 func Parse(data []byte) (Scenario, error) {
 	var s Scenario
-	if err := yaml.UnmarshalStrict(data, &s); err != nil {
+	if err := strictyaml.Unmarshal(data, &s); err != nil {
 		return Scenario{}, fmt.Errorf("parsing scenario: %w", err)
 	}
 	return s, nil
