@@ -29,6 +29,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"os"
 	"runtime"
 
 	"github.com/gophercloud/gophercloud/v2"
@@ -41,7 +42,7 @@ import (
 // newProvider parses the clouds.yaml entry for cloudName (or $OS_CLOUD when
 // empty), enables re-authentication, and authenticates one provider client.
 func newProvider(ctx context.Context, cloudName string) (*gophercloud.ProviderClient, gophercloud.EndpointOpts, error) {
-	var parseOpts []clouds.ParseOption
+	parseOpts := configFileOptions()
 	if cloudName != "" {
 		parseOpts = append(parseOpts, clouds.WithCloudName(cloudName))
 	}
@@ -66,12 +67,28 @@ func newProvider(ctx context.Context, cloudName string) (*gophercloud.ProviderCl
 	return provider, endpointOptions, nil
 }
 
+// configFileOptions returns the option that gives clouds.Parse the file
+// $OS_CLIENT_CONFIG_FILE names as the location of clouds.yaml, or none when the
+// variable is unset. clouds.Parse reads the variable itself, but gophercloud
+// v2.16.0 merges the secure.yaml next to a clouds.yaml only when its caller gave
+// the location. For a location from the environment it searches the working
+// directory, ~/.config/openstack and /etc/openstack instead. That misses the
+// credentials next to the file and can merge those of another cloud whose entry
+// has the same name.
+func configFileOptions() []clouds.ParseOption {
+	file := os.Getenv("OS_CLIENT_CONFIG_FILE")
+	if file == "" {
+		return nil
+	}
+	return []clouds.ParseOption{clouds.WithLocations(file)}
+}
+
 // errNoAuthBlock is the error parseClouds returns for a clouds.yaml entry
 // without an auth block.
 var errNoAuthBlock = errors.New("the entry has no auth block")
 
 // parseClouds is clouds.Parse for an entry that may have no auth block. In
-// gophercloud v2.15.0, clouds.Parse reads the fields of the entry's auth block
+// gophercloud v2.16.0, clouds.Parse reads the fields of the entry's auth block
 // through a nil pointer when the entry, merged with secure.yaml and any public
 // cloud profile, has none, and panics. parseClouds returns errNoAuthBlock for
 // that panic. The check cannot run before the call, since only clouds.Parse
@@ -97,7 +114,7 @@ func parseClouds(opts ...clouds.ParseOption) (authOptions gophercloud.AuthOption
 // answers, and how to trust it, from the entry. An entry without auth_url, or
 // without an auth block at all, is an error.
 func IdentityEndpoint(cloudName string) (authURL string, tlsConfig *tls.Config, err error) {
-	authOptions, _, tlsConfig, err := parseClouds(clouds.WithCloudName(cloudName))
+	authOptions, _, tlsConfig, err := parseClouds(append(configFileOptions(), clouds.WithCloudName(cloudName))...)
 	if errors.Is(err, errNoAuthBlock) {
 		return "", nil, fmt.Errorf("clouds.yaml entry %q has no auth_url", cloudName)
 	}
@@ -134,7 +151,7 @@ type PasswordIdentity struct {
 // token, from a GET of that token. A wrong password fails here with the 401
 // Keystone sent, before anything else is sent anywhere.
 func NewPasswordIdentity(ctx context.Context, cloudName string) (*PasswordIdentity, error) {
-	var parseOpts []clouds.ParseOption
+	parseOpts := configFileOptions()
 	if cloudName != "" {
 		parseOpts = append(parseOpts, clouds.WithCloudName(cloudName))
 	}
@@ -320,12 +337,12 @@ func NewKeyManagerClient(ctx context.Context, cloudName string) (*gophercloud.Se
 }
 
 // NewDNSClient authenticates against the cloud described in clouds.yaml and
-// returns a DNSV2 (Designate) service client. The client confirms v2 from the
-// endpoint's version document and appends v2/ to the catalog URL for its
-// requests, so that URL must carry no version, as Designate's does not. A cloud
-// whose catalog has no dns endpoint fails here, before any resource is written.
-// When cloudName is empty the cloud is selected from the OS_CLOUD environment
-// variable, following the standard clouds.yaml search paths.
+// returns a DNSV2 (Designate) service client. Designate's catalog URL carries no
+// version, so the client confirms v2 from the endpoint's version document and
+// appends v2/ to the endpoint for its requests. A cloud whose catalog has no dns
+// endpoint fails here, before any resource is written. When cloudName is empty
+// the cloud is selected from the OS_CLOUD environment variable, following the
+// standard clouds.yaml search paths.
 func NewDNSClient(ctx context.Context, cloudName string) (*gophercloud.ServiceClient, error) {
 	provider, endpointOptions, err := newProvider(ctx, cloudName)
 	if err != nil {

@@ -277,16 +277,16 @@ func credentialAuth(authURL string) string {
 
 // fakeCloud is a Keystone whose catalog points every service at the server
 // itself, with a Neutron network list the test answers through networks. The
-// endpoints carry their major version, so the client skips discovery, and
-// Neutron's client appends v2.0 once more. The key-manager endpoint carries no
-// version, as Barbican's catalog URL does not, so the fake also answers its
-// version document, and the key-manager client appends v1 to it. The
-// load-balancer endpoint carries no version either, as Octavia's catalog URL
-// does not, so the fake answers Octavia's version document as well, and the
-// load-balancer client appends v2.0 to it. The dns endpoint is the same case for
-// Designate, and the dns client appends v2 to it. The placement endpoint carries
-// no version, as Placement's catalog URL does not, and Placement serves its
-// resources below that URL, so the placement client appends nothing.
+// endpoints carry their major version, so the client skips discovery and appends
+// no version. The key-manager endpoint carries no version, as Barbican's catalog
+// URL does not, so the fake also answers its version document, and the
+// key-manager client appends v1 to it. The load-balancer endpoint carries no
+// version either, as Octavia's catalog URL does not, so the fake answers
+// Octavia's version document as well, and the load-balancer client appends v2.0
+// to it. The dns endpoint is the same case for Designate, and the dns client
+// appends v2 to it. The placement endpoint carries no version, as Placement's
+// catalog URL does not, and Placement serves its resources below that URL, so
+// the placement client appends nothing.
 type fakeCloud struct {
 	srv *httptest.Server
 
@@ -386,7 +386,7 @@ func newFakeCloud(t *testing.T) *fakeCloud {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = fmt.Fprint(w, `{"resource_classes":[]}`)
 	})
-	mux.HandleFunc("GET /network/v2.0/v2.0/networks", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("GET /network/v2.0/networks", func(w http.ResponseWriter, r *http.Request) {
 		tok := r.Header.Get("X-Auth-Token")
 		fc.mu.Lock()
 		fc.networkTokens = append(fc.networkTokens, tok)
@@ -948,6 +948,59 @@ func TestIdentityEndpointAuthFromSecureYAML(t *testing.T) {
 	}
 	if want := "https://keystone.invalid/v3"; authURL != want {
 		t.Errorf("auth URL = %q, want %q", authURL, want)
+	}
+}
+
+// TestSecureYAMLNextToConfigFile asserts that every reader of clouds.yaml merges
+// the secure.yaml next to the file OS_CLIENT_CONFIG_FILE names. The working
+// directory holds a secure.yaml with an entry of the same name for another
+// cloud, which none of them may read.
+func TestSecureYAMLNextToConfigFile(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		// authURL returns the auth_url the reader took from the entry "fake".
+		authURL func(ctx context.Context) (string, error)
+	}{
+		{"newProvider", func(ctx context.Context) (string, error) {
+			provider, _, err := newProvider(ctx, "fake")
+			if err != nil {
+				return "", err
+			}
+			return provider.IdentityEndpoint, nil
+		}},
+		{"NewPasswordIdentity", func(ctx context.Context) (string, error) {
+			id, err := NewPasswordIdentity(ctx, "fake")
+			if err != nil {
+				return "", err
+			}
+			return id.Identity.IdentityEndpoint, nil
+		}},
+		{"IdentityEndpoint", func(context.Context) (string, error) {
+			authURL, _, err := IdentityEndpoint("fake")
+			return authURL, err
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fc := newFakeCloud(t)
+			dir := writeCloudsYAML(t, "clouds:\n  fake:\n    region_name: RegionOne\n    auth:\n"+
+				"      username: u\n      password: p\n      project_name: p\n      user_domain_name: d\n      project_domain_name: d\n")
+			other := t.TempDir()
+			for path, authURL := range map[string]string{dir: fc.authURL(), other: "http://127.0.0.1:1/v3"} {
+				secure := "clouds:\n  fake:\n    auth:\n      auth_url: " + authURL + "\n"
+				if err := os.WriteFile(filepath.Join(path, "secure.yaml"), []byte(secure), 0o600); err != nil {
+					t.Fatalf("writing secure.yaml: %v", err)
+				}
+			}
+			t.Chdir(other)
+
+			got, err := tc.authURL(t.Context())
+			if err != nil {
+				t.Fatalf("%s: %v", tc.name, err)
+			}
+			if strings.TrimSuffix(got, "/") != fc.authURL() {
+				t.Errorf("auth URL = %q, want %q from the secure.yaml next to clouds.yaml", got, fc.authURL())
+			}
+		})
 	}
 }
 

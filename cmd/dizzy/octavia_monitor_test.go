@@ -15,12 +15,12 @@ import (
 )
 
 // The list paths of the fake Octavia cloud: Octavia's below the version the
-// load-balancer client appends, Neutron's below the doubled v2.0 the network
-// client produces from the versioned catalog URL.
+// load-balancer client appends, Neutron's below the versioned catalog URL, to
+// which the network client appends nothing.
 const (
 	octaviaLBListPath      = "/load-balancer/v2.0/lbaas/loadbalancers"
-	octaviaSubnetListPath  = "/network/v2.0/v2.0/subnets"
-	octaviaNetworkListPath = "/network/v2.0/v2.0/networks"
+	octaviaSubnetListPath  = "/network/v2.0/subnets"
+	octaviaNetworkListPath = "/network/v2.0/networks"
 	octaviaQuotaPath       = "/load-balancer/v2.0/quotas/proj-oct"
 )
 

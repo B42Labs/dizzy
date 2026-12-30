@@ -678,10 +678,10 @@ type octaviaReply struct {
 // service at /load-balancer/, without a version as Octavia's catalog URL
 // carries none, so the fake answers Octavia's version document and
 // the load-balancer client appends v2.0/ to it. The network endpoint
-// /network/v2.0/ carries its major version, so the client skips discovery, and
-// Neutron's client appends v2.0/ once more. Every other request is answered
-// from replies, keyed by "<method> <path>", or else with 404.
-// newFakeOctaviaCloud names it "oct" in clouds.yaml.
+// /network/v2.0/ carries its major version, so the client skips discovery and
+// appends no version. Every other request is answered from replies, keyed by
+// "<method> <path>", or else with 404. newFakeOctaviaCloud names it "oct" in
+// clouds.yaml.
 type fakeOctaviaCloud struct {
 	mu  sync.Mutex
 	log []string
@@ -789,8 +789,8 @@ func statusRecordedOctaviaRun() []resource.Resource {
 func TestOctaviaStatusObservesMembersThroughRecordedPool(t *testing.T) {
 	const lbBase = "/load-balancer/v2.0/lbaas/"
 	fc := newFakeOctaviaCloud(t, map[string]octaviaReply{
-		"GET /network/v2.0/v2.0/networks/net1":       {http.StatusOK, `{"network":{"id":"net1","status":"ACTIVE"}}`},
-		"GET /network/v2.0/v2.0/subnets/sub1":        {http.StatusOK, `{"subnet":{"id":"sub1"}}`},
+		"GET /network/v2.0/networks/net1":            {http.StatusOK, `{"network":{"id":"net1","status":"ACTIVE"}}`},
+		"GET /network/v2.0/subnets/sub1":             {http.StatusOK, `{"subnet":{"id":"sub1"}}`},
 		"GET " + lbBase + "loadbalancers/lb1":        {http.StatusOK, `{"loadbalancer":{"id":"lb1","provisioning_status":"ACTIVE"}}`},
 		"GET " + lbBase + "listeners/lsn1":           {http.StatusOK, `{"listener":{"id":"lsn1","provisioning_status":"ACTIVE"}}`},
 		"GET " + lbBase + "pools/pool1":              {http.StatusOK, `{"pool":{"id":"pool1","provisioning_status":"ACTIVE"}}`},
@@ -919,12 +919,12 @@ func TestOctaviaCleanupByRunIDDeletesByTagInOrder(t *testing.T) {
 			`{"loadbalancers":[{"id":"lb1","name":"dizzy-run1-lb-0001","provisioning_status":"ACTIVE","tags":["dizzy:run=run1","dizzy:type=loadbalancer"]}]}`},
 		"DELETE " + lbBase + "loadbalancers/lb1": {http.StatusNoContent, ""},
 		"GET " + lbBase + "loadbalancers/lb1":    {http.StatusNotFound, `{}`},
-		"GET /network/v2.0/v2.0/subnets": {http.StatusOK,
+		"GET /network/v2.0/subnets": {http.StatusOK,
 			`{"subnets":[{"id":"sub1","name":"dizzy-run1-sub-0001","tags":["dizzy:run=run1","dizzy:type=subnet"]}]}`},
-		"DELETE /network/v2.0/v2.0/subnets/sub1": {http.StatusNoContent, ""},
-		"GET /network/v2.0/v2.0/networks": {http.StatusOK,
+		"DELETE /network/v2.0/subnets/sub1": {http.StatusNoContent, ""},
+		"GET /network/v2.0/networks": {http.StatusOK,
 			`{"networks":[{"id":"net1","name":"dizzy-run1-net-0001","tags":["dizzy:run=run1","dizzy:type=network"]}]}`},
-		"DELETE /network/v2.0/v2.0/networks/net1": {http.StatusNoContent, ""},
+		"DELETE /network/v2.0/networks/net1": {http.StatusNoContent, ""},
 	})
 
 	out, err := execRoot(t, "octavia", "cleanup", "--run-id", "run1", "--os-cloud", "oct")
@@ -944,8 +944,8 @@ func TestOctaviaCleanupByRunIDDeletesByTagInOrder(t *testing.T) {
 	want := []string{
 		"DELETE " + lbBase + "loadbalancers/lb1?cascade=true",
 		"GET " + lbBase + "loadbalancers/lb1",
-		"DELETE /network/v2.0/v2.0/subnets/sub1",
-		"DELETE /network/v2.0/v2.0/networks/net1",
+		"DELETE /network/v2.0/subnets/sub1",
+		"DELETE /network/v2.0/networks/net1",
 	}
 	if !slices.Equal(writes, want) {
 		t.Errorf("deletes and waits = %v, want %v", writes, want)
