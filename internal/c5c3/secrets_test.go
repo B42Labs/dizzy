@@ -96,10 +96,10 @@ func TestReadCredential(t *testing.T) {
 }
 
 // TestReadCredentialMismatch confirms a missing Secret, a missing or empty
-// clouds.yaml or owned key, a value that is not base64, and a document that
-// does not hold exactly one entry under clouds each return ErrMismatch,
-// recorded as a get sample of kind secret with error kind mismatch, and that
-// no error quotes a secret value.
+// clouds.yaml or owned key, a value that is not base64, a document that does
+// not hold exactly one entry under clouds, and a ca.crt that is empty or holds
+// no certificate each return ErrMismatch, recorded as a get sample of kind
+// secret with error kind mismatch, and that no error quotes a secret value.
 func TestReadCredentialMismatch(t *testing.T) {
 	user := orderRef(KindUser, "user")
 	appcred := orderRef(KindApplicationCredential, "appcred")
@@ -109,6 +109,12 @@ func TestReadCredentialMismatch(t *testing.T) {
 `
 	notBase64 := userSecret(testPassword, "1")
 	notBase64.Object["data"].(map[string]any)[keyPassword] = "not base64: " + testPassword
+	withCABundle := func(bundle string) *unstructured.Unstructured {
+		return secretObject(userSecretName, "1", map[string]string{
+			keyCloudsYAML: userDocument(testPassword), keyPassword: testPassword, keyCABundle: bundle})
+	}
+	caNotBase64 := withCABundle("")
+	caNotBase64.Object["data"].(map[string]any)[keyCABundle] = "not base64"
 	for _, tc := range []struct {
 		name   string
 		order  resource.Resource
@@ -124,6 +130,9 @@ func TestReadCredentialMismatch(t *testing.T) {
 		{"no password key", user, secretObject(userSecretName, "1", map[string]string{keyCloudsYAML: userDocument(testPassword)})},
 		{"empty password", user, secretObject(userSecretName, "1", map[string]string{keyCloudsYAML: userDocument(testPassword), keyPassword: ""})},
 		{"password not base64", user, notBase64},
+		{"empty ca.crt", user, withCABundle("")},
+		{"ca.crt not base64", user, caNotBase64},
+		{"ca.crt without a certificate", user, withCABundle("# no certificate, but " + testPassword + "\n")},
 		{"no data", user, func() *unstructured.Unstructured {
 			u := userSecret(testPassword, "1")
 			delete(u.Object, "data")
