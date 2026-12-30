@@ -202,6 +202,12 @@ documents name the in-cluster Keystone Service, which a pod there resolves, so
 leave `--os-cloud` and `$OS_CLOUD` unset and dizzy logs in with each document
 as delivered.
 
+A ControlPlane that serves its APIs over HTTPS takes Keystone's certificate
+for that Service from a CA of its own. The operator delivers the CA
+certificates as `ca.crt` in the Secret of every user and credential order, and
+dizzy trusts them for the logins with that Secret. The pod needs neither a
+mounted CA nor `OS_CACERT`.
+
 ```yaml
 spec:
   serviceAccountName: dizzy
@@ -242,11 +248,12 @@ without `--kube-context` it uses the kubeconfig's current context, as
 `kubectl` does.
 
 Outside the cluster the delivered `auth_url`, the in-cluster Service
-`http://<controlplane>-keystone.<namespace>.svc:5000/v3`, usually does not
-resolve. `--os-cloud` names a `clouds.yaml` entry whose `auth_url` and TLS
-settings (`verify`, `cacert`, `cert` and `key`) replace those of every
-document the operator delivers. dizzy authenticates nothing with the entry
-and leaves its credentials unused, so the entry needs none:
+`https://<controlplane>-keystone.<namespace>.svc:5000/v3`, or `http://` on a
+ControlPlane that serves HTTP, usually does not resolve. `--os-cloud` names a
+`clouds.yaml` entry whose `auth_url` and TLS settings (`verify`, `cacert`,
+`cert` and `key`) replace those of every document the operator delivers, and
+the `ca.crt` beside it. dizzy authenticates nothing with the entry and leaves
+its credentials unused, so the entry needs none:
 
 ```yaml
 clouds:
@@ -267,10 +274,11 @@ entry the same way. With neither set, dizzy reads no `clouds.yaml` and logs in
 with each document as delivered, except for three environment variables:
 gophercloud applies `OS_CACERT`, `OS_CERT` and `OS_KEY` to every login with a
 delivered document, ahead of the TLS settings of the document or of the
-entry. A delivered document names no client certificate, so `OS_CERT` without
-`OS_KEY`, or `OS_KEY` without `OS_CERT`, fails every login. Unset `$OS_CLOUD`,
-and these three, in a shell that exports them for other dizzy runs when the
-delivered address and TLS settings are the ones to test.
+entry, and `OS_CACERT` replaces the delivered `ca.crt`. A delivered document
+names no client certificate, so `OS_CERT` without `OS_KEY`, or `OS_KEY`
+without `OS_CERT`, fails every login. Unset `$OS_CLOUD`, and these three, in a
+shell that exports them for other dizzy runs when the delivered address and
+CA are the ones to test.
 
 A finished `apply` keeps its orders and writes `run-<id>.json`. `status` shows
 each order as `Ready`, the reason the operator reports, `Pending` or `gone`,
@@ -314,7 +322,9 @@ document gophercloud cannot read.
 An outage looks different. A 5xx or a connection error is retried, a timeout
 ends the call with error kind `timeout`, and none of them becomes a mismatch,
 so a Keystone outage shows on the same operation as `http_<status>`,
-`timeout` or `other`. This query puts the two side by side:
+`timeout` or `other`. A certificate that the delivered `ca.crt` does not
+verify shows as `other` as well, and the error names it: `certificate signed
+by unknown authority`. This query puts mismatches and outages side by side:
 
 ```promql
 sum by (error_kind) (rate(dizzy_operation_errors_total{service="c5c3", operation="authenticate"}[15m]))
@@ -325,10 +335,11 @@ what Keystone holds as well: a scoped token without the role or a catalog
 without the entry (operation `validate`), a Secret that still carries the old
 password or credential after a rotation, or is still missing when the wait
 for the rotation ends while its order is ready (`rotate`), a ready order whose
-Secret is missing, lacks one of its keys or does not hold exactly one
-`clouds.yaml` entry (`get` of kind `secret`), a Secret still present after its
-order is gone (`finalize` of kind `secret`), and an order that turned ready,
-or reported another reason, where a refusal was expected (`refuse`).
+Secret is missing, lacks one of its keys, does not hold exactly one
+`clouds.yaml` entry or has a `ca.crt` without a certificate (`get` of kind
+`secret`), a Secret still present after its order is gone (`finalize` of kind
+`secret`), and an order that turned ready, or reported another reason, where a
+refusal was expected (`refuse`).
 `accepted` marks a login that had to fail and got a token (`reject`): the old
 password after the rotation, the superseded credential after its grace
 period, or a credential after cleanup deleted its order. See

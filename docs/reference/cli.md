@@ -1746,12 +1746,15 @@ Four global flags mean something particular here:
 
 - `--os-cloud`, or `$OS_CLOUD`, names a `clouds.yaml` entry whose `auth_url`
   and TLS settings (`verify`, `cacert`, `cert` and `key`) replace those of
-  every document the operator delivers. dizzy authenticates nothing with the
-  entry and leaves its credentials unused. With neither set, dizzy reads no
-  `clouds.yaml` and logs in with each document as delivered, except that
-  gophercloud applies the environment variables `OS_CACERT`, `OS_CERT` and
-  `OS_KEY` to every login with a delivered document, ahead of the TLS
-  settings of the document or of the entry. A delivered document names no
+  every document the operator delivers, and the `ca.crt` beside it. dizzy
+  authenticates nothing with the entry and leaves its credentials unused. With
+  neither set, dizzy reads no `clouds.yaml` and logs in with each document as
+  delivered. For an `https://` address in the cluster the operator delivers
+  the CA certificates as `ca.crt` in the same Secret, and the login trusts
+  those and no others. gophercloud applies the environment variables
+  `OS_CACERT`, `OS_CERT` and `OS_KEY` to every login with a delivered
+  document, ahead of the TLS settings of the document or of the entry, and
+  `OS_CACERT` replaces the delivered `ca.crt`. A delivered document names no
   client certificate, so `OS_CERT` without `OS_KEY`, or the other way round,
   fails every login.
   `apply`, `monitor` and `cleanup` read the entry once at startup, so a
