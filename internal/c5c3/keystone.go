@@ -42,8 +42,10 @@ const publicInterface = "public"
 // the auth_url of the delivered document, and trust Keystone through tlsConfig
 // instead of the TLS settings the document implies. An empty authURL keeps the
 // delivered auth_url and a nil tlsConfig the document's TLS settings, so a
-// client that never calls it sends each document as delivered. Call it before
-// the first check; it is not safe to call while one runs.
+// client that never calls it sends each document as delivered. The CA
+// certificates delivered beside the document count for the delivered auth_url
+// only, so a login at authURL does not trust them. Call it before the first
+// check; it is not safe to call while one runs.
 func (c *Client) SetKeystoneEndpoint(authURL string, tlsConfig *tls.Config) {
 	c.keystoneURL = authURL
 	c.keystoneTLS = tlsConfig
@@ -270,6 +272,11 @@ func (l loginRequest) secretValues() []string {
 // It also reads OS_REGION_NAME and OS_INTERFACE, into endpoint options no
 // login uses.
 //
+// A delivered document names no CA, because the operator does not know where
+// its reader keeps the file. The CA certificates come as ca.crt beside the
+// document, and a login at the delivered auth_url trusts exactly those, unless
+// OS_CACERT names others.
+//
 // The endpoint override of SetKeystoneEndpoint replaces the document's
 // auth_url and the TLS configuration, a non-nil scope replaces the scope the
 // document implies, and re-authentication is off, so one login is one token
@@ -298,8 +305,12 @@ func (c *Client) prepareLogin(cred Credential, scope *gophercloud.AuthScope) (lo
 	if err != nil {
 		return loginRequest{}, fmt.Errorf("parsing the clouds.yaml delivered beside order %s: %w", cred.Order.ID, err)
 	}
-	if c.keystoneTLS != nil {
+	switch {
+	case c.keystoneTLS != nil:
 		tlsConfig = c.keystoneTLS
+	case c.keystoneURL == "" && tlsConfig.RootCAs == nil:
+		// Nil, for a Secret without ca.crt, keeps the system's roots.
+		tlsConfig.RootCAs = cred.roots
 	}
 	opts.AllowReauth = false
 	return loginRequest{cred: cred, opts: opts, tls: tlsConfig}, nil

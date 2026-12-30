@@ -5,12 +5,15 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"io"
 	"log"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -23,7 +26,9 @@ import (
 	"gopkg.in/yaml.v2"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/client-go/dynamic/fake"
+	"software.sslmate.com/src/go-pkcs12"
 
+	"github.com/B42Labs/dizzy/internal/certificate"
 	"github.com/B42Labs/dizzy/internal/resource"
 )
 
@@ -488,6 +493,116 @@ func TestAuthenticateEndpoint(t *testing.T) {
 			}
 		}
 	})
+}
+
+// certificatePEM returns cert as the PEM block a CA bundle holds.
+func certificatePEM(cert *x509.Certificate) string {
+	return string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: cert.Raw}))
+}
+
+// otherCA returns a certificate no fakeKeystone serves, as PEM.
+func otherCA(t *testing.T) string {
+	t.Helper()
+	bundle, err := certificate.SelfSigned("other.invalid")
+	if err != nil {
+		t.Fatalf("creating a certificate: %v", err)
+	}
+	_, cert, err := pkcs12.Decode(bundle, "")
+	if err != nil {
+		t.Fatalf("decoding the certificate: %v", err)
+	}
+	return certificatePEM(cert)
+}
+
+// TestAuthenticateTrustsDeliveredCA confirms whom a login trusts: at the
+// delivered auth_url the CA certificates under ca.crt of the Secret and no
+// others, or those OS_CACERT names in their place, and at the address of
+// SetKeystoneEndpoint never the delivered ones. A login that does not trust
+// Keystone's certificate sends it no token request and reads as error kind
+// other, not as a mismatch. A ca.crt beside an http:// auth_url, which the
+// operator delivers while a ControlPlane moves to HTTPS, changes nothing.
+func TestAuthenticateTrustsDeliveredCA(t *testing.T) {
+	const none, keystones, others = "", "keystone's", "another server's"
+	other := otherCA(t)
+	for _, tc := range []struct {
+		name      string
+		delivered string // whose certificate ca.crt holds
+		env       string // whose certificate the file of OS_CACERT holds
+		override  bool   // log in at Keystone through SetKeystoneEndpoint
+		plain     bool   // Keystone serves http://
+		trusted   bool
+	}{
+		{name: "delivered CA", delivered: keystones, trusted: true},
+		{name: "no CA delivered", delivered: none},
+		{name: "wrong CA delivered", delivered: others},
+		{name: "OS_CACERT replaces a wrong CA", delivered: others, env: keystones, trusted: true},
+		{name: "wrong OS_CACERT replaces the CA", delivered: keystones, env: others},
+		{name: "override's address", delivered: keystones, override: true},
+		{name: "http address", delivered: others, plain: true, trusted: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			start := newTLSFakeKeystone
+			if tc.plain {
+				start = newFakeKeystone
+			}
+			ks := start(t, issued(keystoneToken("", nil)))
+			// The operator puts the public roots in front of its own CA, so the
+			// right bundle starts with a certificate that verifies nothing here.
+			bundle := func(whose string) string {
+				if whose == others {
+					return other
+				}
+				return other + certificatePEM(ks.srv.Certificate())
+			}
+
+			caFile := ""
+			if tc.env != none {
+				caFile = filepath.Join(t.TempDir(), "ca.pem")
+				if err := os.WriteFile(caFile, []byte(bundle(tc.env)), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			t.Setenv("OS_CACERT", caFile)
+
+			c, dyn, _, reader := telemetryTestClient(t)
+			authURL := ks.authURL()
+			if tc.override {
+				c.SetKeystoneEndpoint(authURL, nil)
+				authURL = "https://delivered.invalid/v3"
+			}
+			data := map[string]string{
+				keyCloudsYAML: atAuthURL(t, userDocument(testPassword), authURL),
+				keyPassword:   testPassword,
+			}
+			if tc.delivered != none {
+				data[keyCABundle] = bundle(tc.delivered)
+			}
+			user := orderRef(KindUser, "user")
+			seed(t, dyn, KindUser, readyObject(user, map[string]any{"passwordGeneration": int64(1)}))
+			seed(t, dyn, KindSecret, secretObject(userSecretName, "5", data))
+
+			err := c.Authenticate(context.Background(), KindUser, readDelivered(t, c, user), "")
+			if tc.trusted {
+				if err != nil {
+					t.Fatalf("Authenticate: %v", err)
+				}
+				if got := ks.count(); got != 1 {
+					t.Errorf("token requests = %d, want 1", got)
+				}
+				return
+			}
+			var unknown x509.UnknownAuthorityError
+			if !errors.As(err, &unknown) {
+				t.Fatalf("Authenticate = %v, want a certificate signed by an unknown authority", err)
+			}
+			if got := ks.count(); got != 0 {
+				t.Errorf("token requests = %d, want none", got)
+			}
+			if got := operationErrors(t, reader, KindUser, "authenticate", "other"); got != 1 {
+				t.Errorf("authenticate errors of kind other = %d, want 1", got)
+			}
+		})
+	}
 }
 
 // TestVerifyRole confirms VerifyRole logs in with the user's document scoped

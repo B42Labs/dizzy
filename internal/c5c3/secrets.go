@@ -3,6 +3,7 @@ package c5c3
 import (
 	"bytes"
 	"context"
+	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -24,9 +25,11 @@ import (
 
 // The data keys of a delivered Secret. Every Secret carries keyCloudsYAML; a
 // user's also carries keyPassword, an application credential's keyAppCredID
-// and keyAppCredSecret.
+// and keyAppCredSecret. keyCABundle is optional: the operator adds it for the
+// in-cluster address of a ControlPlane that serves HTTPS, or is moving to it.
 const (
 	keyCloudsYAML    = "clouds.yaml"
+	keyCABundle      = "ca.crt"
 	keyPassword      = "password"
 	keyAppCredID     = "application_credential_id"
 	keyAppCredSecret = "application_credential_secret"
@@ -55,6 +58,10 @@ type Credential struct {
 	ApplicationCredentialID     string
 	ApplicationCredentialSecret string `json:"-"`
 	Order                       resource.Resource
+
+	// roots holds the CA certificates of the Secret's ca.crt, which verify the
+	// auth_url of the document. It is nil for a Secret without that key.
+	roots *x509.CertPool
 }
 
 // String returns the Credential's resourceVersion and application credential
@@ -83,7 +90,9 @@ func (c Credential) LogValue() slog.Value {
 }
 
 // equal reports whether c carries the same document and owned keys as want.
-// The resourceVersion is not compared: a rewritten Secret has a new one.
+// The resourceVersion is not compared: a rewritten Secret has a new one. Nor
+// are the CA certificates: the operator can renew them at any time, and a
+// login shows whether they fit.
 func (c Credential) equal(want Credential) bool {
 	return bytes.Equal(c.CloudsYAML, want.CloudsYAML) &&
 		c.Password == want.Password &&
@@ -164,8 +173,9 @@ func (c *Client) getSecret(ctx context.Context, s secretRef) (*unstructured.Unst
 
 // parseCredential reads the Credential of s from the Secret u. Every problem
 // wraps ErrMismatch: a missing or empty clouds.yaml or owned key, a value
-// that is not base64, and a document that does not hold exactly one entry
-// under clouds. No error carries a value of the Secret.
+// that is not base64, a document that does not hold exactly one entry under
+// clouds, and a ca.crt without a certificate. A Secret without ca.crt is no
+// problem. No error carries a value of the Secret.
 func parseCredential(s secretRef, u *unstructured.Unstructured) (Credential, error) {
 	data, ok := u.Object["data"].(map[string]any)
 	if !ok {
@@ -207,6 +217,17 @@ func parseCredential(s secretRef, u *unstructured.Unstructured) (Credential, err
 	cred.Password = owned[keyPassword]
 	cred.ApplicationCredentialID = owned[keyAppCredID]
 	cred.ApplicationCredentialSecret = owned[keyAppCredSecret]
+
+	if _, ok := data[keyCABundle]; ok {
+		bundle, err := read(keyCABundle)
+		if err != nil {
+			return Credential{}, err
+		}
+		cred.roots = x509.NewCertPool()
+		if !cred.roots.AppendCertsFromPEM(bundle) {
+			return Credential{}, fmt.Errorf("%w: %s of secret %s holds no certificate", ErrMismatch, keyCABundle, s.id())
+		}
+	}
 	return cred, nil
 }
 
@@ -231,10 +252,11 @@ func oneCloud(doc []byte) (string, error) {
 
 // ReadCredential reads the Secret delivered beside a ready user or application
 // credential order, which must exist, as one get sample of kind secret. A
-// 404, a missing or empty clouds.yaml or owned key, and a document that does
-// not hold exactly one entry under clouds each return ErrMismatch, recorded on
-// the sample with error kind mismatch. Any other failure is returned wrapped.
-// The credential carries order as its Order.
+// 404, a missing or empty clouds.yaml or owned key, a document that does not
+// hold exactly one entry under clouds, and a ca.crt without a certificate each
+// return ErrMismatch, recorded on the sample with error kind mismatch. Any
+// other failure is returned wrapped. The credential carries order as its
+// Order.
 func (c *Client) ReadCredential(ctx context.Context, order resource.Resource) (Credential, error) {
 	s, err := resolveSecret(order)
 	if err != nil {

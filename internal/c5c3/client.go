@@ -12,11 +12,12 @@
 //
 // A user and an application credential order each deliver a Secret
 // <order name>-credentials beside the order, with a clouds.yaml key and the
-// credential's own keys. The client reads those Secrets through the same
-// dynamic client and edits and deletes them for the repair check. It reads no
-// Secret that is not named after a dizzy order, and edits and deletes only the
-// Secrets of its own run's orders. The Keystone checks log in with the
-// delivered credentials to verify the orders.
+// credential's own keys, and with the CA certificates of an https:// auth_url
+// under ca.crt. The client reads those Secrets through the same dynamic client
+// and edits and deletes them for the repair check. It reads no Secret that is
+// not named after a dizzy order, and edits and deletes only the Secrets of its
+// own run's orders. The Keystone checks log in with the delivered credentials
+// to verify the orders, and trust the delivered CA certificates.
 //
 // Each call is timed through a metrics.Collector and, when enabled, mirrored
 // into OTEL. A wait for the operator polls with a GET whose interval starts at
