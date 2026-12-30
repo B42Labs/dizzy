@@ -252,9 +252,10 @@ credential token scoped to another project than the ordered one, a delivered
 document gophercloud cannot read, a scoped token without the role or a
 catalog without the entry, a Secret that still carries the old credential
 after a rotation or is still missing when the rotation's wait ends, a ready
-order's Secret that is missing, lacks one of its keys or does not hold exactly
-one `clouds.yaml` entry, a refusal order that turned ready or reported another
-reason, or a Secret still present after its order is gone.
+order's Secret that is missing, lacks one of its keys, does not hold exactly
+one `clouds.yaml` entry or has a `ca.crt` without a certificate, a refusal
+order that turned ready or reported another reason, or a Secret still present
+after its order is gone.
 `accepted` means a login that had to fail got a token: the old password after
 a rotation, the superseded application credential after its grace period, or
 a credential after cleanup deleted its order. A Keystone outage keeps

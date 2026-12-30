@@ -124,9 +124,8 @@ The target regenerates `contrib/devstack-c5c3-clouds.yaml` and passes
 admin credential. dizzy takes only the entry's `auth_url`, which is
 `DEVSTACK_C5C3_AUTH_URL`, and its `verify: false`, and puts them in place of
 the `auth_url` and TLS settings of each document the operator delivers. Those
-documents name the in-cluster Service
-`http://controlplane-keystone.openstack.svc:5000/v3`, which the host does not
-resolve. The admin password in the entry stays unused.
+documents name the in-cluster Service `controlplane-keystone.openstack.svc`,
+which the host does not resolve. The admin password in the entry stays unused.
 
 dizzy reaches the cluster through `$KUBECONFIG` or `~/.kube/config` and its
 current context, the one `kubectl` uses. `DEVSTACK_C5C3_KUBE_CONTEXT` reaches
