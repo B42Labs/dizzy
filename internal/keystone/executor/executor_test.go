@@ -405,7 +405,9 @@ func TestApplyProjectsAndUsersShareAStage(t *testing.T) {
 	f := newFake()
 	f.createDelay = 10 * time.Millisecond // widen the window so the pool overlaps
 
-	if _, err := Apply(context.Background(), f, p, keystone.TierAdmin, adminRes(), 4, time.Minute); err != nil {
+	// The pool has room for all eight. With fewer, the projects could fill it,
+	// and a user would join one only if their delays happened to end apart.
+	if _, err := Apply(context.Background(), f, p, keystone.TierAdmin, adminRes(), 8, time.Minute); err != nil {
 		t.Fatalf("Apply: %v", err)
 	}
 	if !f.mixedInFlight {
