@@ -17,6 +17,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/gophercloud/gophercloud/v2"
@@ -64,7 +65,8 @@ const errKindAccepted = "accepted"
 // is discarded.
 type read struct {
 	// resourceBase is what the service's gophercloud constructor appends to
-	// the endpoint as the client's ResourceBase, empty for none.
+	// an endpoint that does not end in it yet, as the client's ResourceBase,
+	// empty for none.
 	resourceBase string
 	// send makes the request through sc and returns its outcome.
 	send func(ctx context.Context, sc *gophercloud.ServiceClient) error
@@ -214,7 +216,7 @@ func (c *Client) send(ctx context.Context, r read, endpoint, token string) (time
 		ProviderClient: &gophercloud.ProviderClient{HTTPClient: c.gc.HTTPClient, UserAgent: c.gc.UserAgent},
 		Endpoint:       endpoint,
 	}
-	if r.resourceBase != "" {
+	if r.resourceBase != "" && !strings.HasSuffix(endpoint, "/"+r.resourceBase) {
 		sc.ResourceBase = endpoint + r.resourceBase
 	}
 	sc.SetToken(token)

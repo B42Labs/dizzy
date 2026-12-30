@@ -207,6 +207,14 @@ func TestProbeRequests(t *testing.T) {
 			wantQuery: "limit=1",
 		},
 		{
+			name:      "neutron endpoint with its version",
+			service:   Neutron,
+			prefix:    "/network/v2.0",
+			body:      `{"networks":[]}`,
+			wantPath:  "/network/v2.0/networks",
+			wantQuery: "limit=1",
+		},
+		{
 			name:     "cinder",
 			service:  Cinder,
 			prefix:   "/v3/pid1/",
@@ -226,6 +234,14 @@ func TestProbeRequests(t *testing.T) {
 			prefix:    "/",
 			body:      `{"images":[{"id":"img-1"}],"next":"/v2/images?limit=1&marker=img-1"}`,
 			wantPath:  "/v2/images",
+			wantQuery: "limit=1",
+		},
+		{
+			name:      "glance endpoint with its version",
+			service:   Glance,
+			prefix:    "/image/v2/",
+			body:      `{"images":[]}`,
+			wantPath:  "/image/v2/images",
 			wantQuery: "limit=1",
 		},
 	}

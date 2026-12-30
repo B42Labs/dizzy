@@ -297,7 +297,7 @@ func TestBuildServiceLaneBlockOptions(t *testing.T) {
 	}
 	cinderLane, neutronLane := &p.Lanes[0], &p.Lanes[1]
 	keystoneLane := &mixplan.Lane{Name: "keystone", Seed: 1, Keystone: &keystoneplan.Plan{Scenario: "small/keystone"}}
-	networks := map[string]string{"GET /network/v2.0/v2.0/networks": `{"networks":[{"id":"n1","name":"public","router:external":true}]}`}
+	networks := map[string]string{"GET /network/v2.0/networks": `{"networks":[{"id":"n1","name":"public","router:external":true}]}`}
 
 	for _, tc := range []struct {
 		name   string
